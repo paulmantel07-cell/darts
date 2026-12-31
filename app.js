@@ -37,10 +37,15 @@ const canEdit = m => !forOther(m.mode, m.pl) && (C.adm || (m.by === C.pid && (!m
 const adminName = () => roster?.[conf?.admin]?.name || 'dem Admin';
 /* Fremde Daten prüfen: Außer in Namen (werden immer maskiert) sind keine HTML-Zeichen erlaubt. */
 const safe = (v, k) => typeof v === 'string' ? k === 'name' || !/[<>"'&`]/.test(v) : !v || typeof v !== 'object' || Object.entries(v).every(([a, b]) => !/[<>"'&`]/.test(a) && safe(b, a));
+const num = (x, a, b) => Number.isFinite(x) && x >= a && x <= b;
 function check(kind, id, v) {
   if (!okId.test(id) || v?.id !== id || !safe(v)) return false;
-  if (kind === 'players') return typeof v.name === 'string' && (!v.photo || /^data:image\/[a-z]+;base64,/.test(v.photo));
-  try { return !!M[v.mode] && Array.isArray(v.pl) && v.pl.length > 0 && typeof v.d === 'string' && !!E.replay(v); } catch { return false; }
+  if (kind === 'players') return typeof v.name === 'string' && v.name.length <= 40 && num(v.t ?? 0, 0, 1e14) && (!v.photo || /^data:image\/[a-z]+;base64,/.test(v.photo));
+  if (!Object.hasOwn(M, v.mode) || !Array.isArray(v.pl) || !num(v.pl.length, 1, 16) || typeof v.d !== 'string' || !num(v.t0, 0, 1e14) || !num(v.t1, 0, 1e14)) return false;
+  if (v.w != null && !(Number.isInteger(v.w) && num(v.w, -1, v.pl.length - 1))) return false;
+  if (!v.o || typeof v.o !== 'object' || !Object.values(v.o).every(x => typeof x !== 'number' || num(x, 0, 9999))) return false;
+  if (!v.pl.every(p => p && typeof p.id === 'string' && p.id.length < 40 && typeof p.name === 'string' && (p.start == null || num(p.start, 0, 9999)))) return false;
+  try { return !!E.replay(v); } catch { return false; }
 }
 function status() {
   if (net === 'recht') return 'Firebase lehnt den Zugriff ab. Sind die neuen Regeln eingetragen?';
@@ -61,7 +66,7 @@ function watch() {
   fb.conf((c, cached) => { if (cached && !c) return; conf = c; verify(); }, bad);
   fb.all('dartsRoster', (l, cached) => {
     if (cached && !l.length) return;
-    roster = {}; for (const p of l) if (okId.test(p.id) && typeof p.name === 'string' && safe(p)) roster[p.id] = p;
+    roster = {}; for (const p of l) if (okId.test(p.id) && typeof p.name === 'string' && p.name.length <= 40 && safe(p)) roster[p.id] = p;
     verify();
   }, bad);
 }
@@ -74,9 +79,9 @@ function verify() {
   }
   if (C.pid) {
     const own = user && conf && user.uid === conf.owner, ok = user && (own || roster[C.pid]?.uid === user.uid);
-    if (!ok) { leaveUser(); note(user ? 'Deine Anmeldung gilt nicht mehr. Bitte melde dich neu an.' : 'Bitte melde dich an.'); if (user) fb.logout().catch(() => {}); return; }
+    if (!ok) { if (user && !Object.values(C.q).some(q => Object.keys(q).length)) { DB.players = {}; DB.matches = {}; C.last = 0; local(); } leaveUser(); note(user ? 'Deine Anmeldung gilt nicht mehr. Bitte melde dich neu an.' : 'Bitte melde dich an.'); if (user) fb.logout().catch(() => {}); return; }
     const a = !!(own || conf?.admin === C.pid); if (a !== C.adm) { C.adm = a; saveC(); }
-    if (!unsub) listen();
+    if (!unsub) { listen(); beat(true); }
     if (C.adm && !unres) unres = fb.all('dartsResets', l => { resets = l.filter(r => roster[r.pid]); redraw(); }, () => { unres = null; });
   }
   redraw();
@@ -100,7 +105,7 @@ function take(docs, cached) {
   let ch = false; const seen = new Set();
   for (const d of docs) {
     if (d.pending || known.get(d.id) === d.u) continue;
-    const i = d.id.indexOf('_'), kind = d.id.slice(0, i), id = d.id.slice(i + 1), k = kind + '/' + id; if (!DB[kind]) continue;
+    const i = d.id.indexOf('_'), kind = d.id.slice(0, i), id = d.id.slice(i + 1), k = kind + '/' + id; if (kind !== 'players' && kind !== 'matches') continue;
     let v; try { v = d.v ? JSON.parse(d.v) : null; } catch { continue; }
     if (v && kind === 'matches' && v.d === '') v = null;
     if (v && !check(kind, id, v)) continue;
@@ -124,7 +129,7 @@ async function send(kind, id) {
     if (known.has(key)) return fb.write(key, { v: JSON.stringify({ id, d: '' }), by: C.pid, fin: true });
     return;
   }
-  if (!v) { await fb.write(key, { v: null, by: id, fin: true }); return fb.del('dartsRoster', id); }
+  if (!v) { await fb.write(key, { v: null, by: id, fin: true }); fb.del('dartsOnline', id).catch(() => {}); return fb.del('dartsRoster', id); }
   await fb.write(key, { v: JSON.stringify(v), by: id, fin: false });
   const r = { name: v.name, av: v.av || 'fuchs', col: v.col }; return C.adm ? fb.set('dartsRoster', id, { ...r, t: v.t || 0 }) : fb.update('dartsRoster', id, r);
 }
@@ -149,10 +154,12 @@ async function flush() {
 const ERR = { 'auth/invalid-credential': 'Das stimmt leider nicht.', 'auth/wrong-password': 'Das stimmt leider nicht.', 'auth/user-not-found': 'Das stimmt leider nicht.', 'auth/too-many-requests': 'Zu viele Versuche. Warte ein paar Minuten.', 'auth/network-request-failed': 'Keine Verbindung zum Internet.', 'unavailable': 'Keine Verbindung zum Internet.', 'auth/operation-not-allowed': 'Neue Konten sind in Firebase gerade ausgeschaltet.', 'auth/admin-restricted-operation': 'Neue Konten sind in Firebase gerade ausgeschaltet.', 'permission-denied': 'Firebase hat das abgelehnt.' };
 const tell = t => { const e = $('#ae'); if (e) e.textContent = t; };
 async function attempt(f) { if (busy) return; busy = true; tell('Einen Moment …'); try { await f(); busy = false; } catch (e) { busy = false; tell(ERR[e?.code] || e?.msg || 'Das hat nicht geklappt (' + (e?.code || 'unbekannt') + ').'); return; } verify(); }
+const isOpen = () => conf?.open !== false;
 const mailFor = pid => pid + '-' + Math.random().toString(36).slice(2, 10) + '@wurflinie.example.com', secret = pin => 'darts-' + pin;
-const pinIn = (id, l) => `<label for="${id}" class="sm mut" style="display:block;margin-top:12px">${l}</label><input id="${id}" class="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" title="4 Ziffern" required>`;
+const pinIn = (id, l, max = 4) => `<label for="${id}" class="sm mut" style="display:block;margin-top:12px">${l}</label><input id="${id}" class="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="${max}" autocomplete="off" required>`;
 const alertP = '<p id="ae" role="alert" style="color:var(--yl);margin:12px 0"></p>';
-const newPin = () => { const a = $('#p1').value; if (!/^\d{4}$/.test(a)) throw { msg: 'Die PIN braucht genau 4 Ziffern.' }; if (a !== $('#p2').value) throw { msg: 'Die beiden PINs sind verschieden.' }; return a; };
+/* Der Admin darf eine längere PIN nehmen, weil sein Konto mehr kann. */
+const newPin = adm => { const a = $('#p1').value; if (!(adm ? /^\d{4,12}$/ : /^\d{4}$/).test(a)) throw { msg: adm ? 'Die PIN braucht 4 bis 12 Ziffern.' : 'Die PIN braucht genau 4 Ziffern.' }; if (a !== $('#p2').value) throw { msg: 'Die beiden PINs sind verschieden.' }; return a; };
 const nameOk = n => { if (!n) throw { msg: 'Bitte gib einen Namen ein.' }; if (Object.values(roster).some(p => p.name.toLowerCase() === n.toLowerCase())) throw { msg: 'Diesen Namen gibt es schon. Wähle ihn in der Liste aus.' }; return n; };
 function gate() {
   const box = t => `<main class="gate"><div class="hero" style="min-height:300px"><svg viewBox="${VB}" aria-hidden="true">${board()}</svg><h1>Wer steht an der Wurflinie?</h1></div><section>${t}</section></main>`;
@@ -161,30 +168,32 @@ function gate() {
   if (!conf) return gateSetup(box);
   if (C.wait) { app.innerHTML = box(`<h2>Warte auf Freigabe</h2><p class="mut" style="margin:8px 0 18px">${esc(adminName())} muss deine neue PIN für ${esc(roster[C.wait.pid]?.name || '')} freigeben. Danach geht es hier automatisch weiter.</p><button class="ghost" data-unwait>Anfrage zurückziehen</button>`); return; }
   const l = Object.values(roster).sort((a, b) => (a.t || 0) - (b.t || 0));
-  app.innerHTML = box(`<h2>Nutzer auswählen</h2><div class="pick" style="margin-top:14px">${l.map(p => `<button data-who="${p.id}">${av(p)}${esc(p.name)}</button>`).join('')}<button data-who=""><span class="av" style="display:grid;place-content:center;font-size:26px">+</span>Neu</button></div><button class="lnk" data-owner>Admin: mit E-Mail anmelden</button>`);
+  app.innerHTML = box(`<h2>Nutzer auswählen</h2><div class="pick" style="margin-top:14px">${l.map(p => `<button data-who="${p.id}">${av(p)}${esc(p.name)}</button>`).join('')}${isOpen() ? '<button data-who=""><span class="av" style="display:grid;place-content:center;font-size:26px">+</span>Neu</button>' : ''}</div><button class="lnk" data-owner>Admin: mit E-Mail anmelden</button>`);
 }
 function sheet(h, sub, body, btn, f, extra = '') {
   dlg.innerHTML = `<h2>${h}</h2><p class="mut" style="margin:8px 0 4px">${sub}</p><form id="af" novalidate>${body}${alertP}<div class="row"><button class="red gr">${btn}</button><button type="button" class="ghost gr" data-close>Abbrechen</button></div></form>${extra}`;
   if (!dlg.open) dlg.showModal(); $('#af').onsubmit = e => { e.preventDefault(); attempt(f); }; $('#af input')?.focus();
 }
+const twoPins = pid => { const a = pid === conf?.admin; return pinIn('p1', a ? 'Neue PIN (4 bis 12 Ziffern, besser 8 oder mehr)' : 'Neue PIN (4 Ziffern)', a ? 12 : 4) + pinIn('p2', 'PIN wiederholen', a ? 12 : 4); };
 function pick(pid) {
   const p = roster[pid];
+  if (!inUse(p) && !isOpen()) return note(adminName() + ' lässt gerade keine neuen Anmeldungen zu.');
   if (!p) return sheet('Neuer Nutzer', 'Dein Name erscheint für alle in der Nutzerliste.', '<label for="nn" class="sm mut" style="display:block;margin-top:12px">Name</label><input id="nn" maxlength="18" autocomplete="off">' + pinIn('p1', 'Neue PIN (4 Ziffern)') + pinIn('p2', 'PIN wiederholen'), 'Loslegen', async () => {
     const n = nameOk($('#nn').value.trim()), pin = newPin(), id = uid(), i = Object.keys(roster).length, mail = mailFor(id), me = { id, name: n, av: Object.keys(AV)[i % 12], col: COL[i % 8], fav: 0, t: Date.now() };
     user = await fb.register(mail, secret(pin)); const r = { name: n, av: me.av, col: me.col, t: me.t, uid: user.uid, mail };
     await fb.set('dartsRoster', id, r); roster[id] = { ...r, id }; enter(id); put('players', id, me); render(); later(300);
   });
-  if (!inUse(p)) return sheet(esc(p.name), 'Dieser Nutzer hat noch keine PIN. Leg jetzt eine fest.', pinIn('p1', 'Neue PIN (4 Ziffern)') + pinIn('p2', 'PIN wiederholen'), 'PIN festlegen', () => claim(pid, newPin()));
-  sheet(esc(p.name), 'Gib deine PIN ein.', pinIn('p1', 'PIN'), 'Anmelden', async () => {
-    const pin = $('#p1').value; if (!/^\d{4}$/.test(pin)) throw { msg: 'Die PIN hat 4 Ziffern.' };
+  if (!inUse(p)) return sheet(esc(p.name), 'Dieser Nutzer hat noch keine PIN. Leg jetzt eine fest.', twoPins(pid), 'PIN festlegen', () => claim(pid, newPin(pid === conf.admin)));
+  sheet(esc(p.name), 'Gib deine PIN ein.', pinIn('p1', 'PIN', pid === conf.admin ? 12 : 4), 'Anmelden', async () => {
+    const pin = $('#p1').value; if (!(pid === conf.admin ? /^\d{4,12}$/ : /^\d{4}$/).test(pin)) throw { msg: 'Die PIN hat 4 Ziffern.' };
     try { user = await fb.login(p.mail, secret(pin)); } catch (e) { $('#p1').value = ''; throw /credential|password|not-found/.test(e?.code) ? { msg: 'Falsche PIN.' } : e; } enter(pid);
   }, `<button class="lnk" data-forgot="${pid}">PIN zurücksetzen</button>`);
 }
 async function claim(pid, pin) { const mail = mailFor(pid); user = await fb.register(mail, secret(pin)); await fb.update('dartsRoster', pid, { uid: user.uid, mail }); roster[pid] = { ...roster[pid], uid: user.uid, mail }; enter(pid); }
 function forgot(pid) {
   const own = pid === conf.admin;
-  sheet('PIN zurücksetzen', own ? 'Als Admin gibst du die Anfrage selbst frei: auf einem Gerät, auf dem du noch angemeldet bist, oder über „Admin: mit E-Mail anmelden“.' : `Wähle eine neue PIN. Sie gilt, sobald ${esc(adminName())} sie freigegeben hat.`, pinIn('p1', 'Neue PIN (4 Ziffern)') + pinIn('p2', 'PIN wiederholen'), 'Anfrage senden', async () => {
-    const pin = newPin(), mail = mailFor(pid); user = await fb.register(mail, secret(pin)); await fb.set('dartsResets', user.uid, { pid, mail, t: Date.now() });
+  sheet('PIN zurücksetzen', own ? 'Als Admin gibst du die Anfrage selbst frei: auf einem Gerät, auf dem du noch angemeldet bist, oder über „Admin: mit E-Mail anmelden“.' : `Wähle eine neue PIN. Sie gilt, sobald ${esc(adminName())} sie freigegeben hat.`, twoPins(pid), 'Anfrage senden', async () => {
+    const pin = newPin(own), mail = mailFor(pid); user = await fb.register(mail, secret(pin)); await fb.set('dartsResets', user.uid, { pid, mail, t: Date.now() });
     C.wait = { pid, uid: user.uid }; saveC(); dlg.close(); render();
   });
 }
@@ -200,9 +209,9 @@ function owner() {
 function gateSetup(box) {
   if (!setupU) { app.innerHTML = box('<h2>Einmalig einrichten</h2><p class="mut" style="margin:8px 0 18px">Das macht nur der Admin, am besten auf dem Gerät mit den bisherigen Spielen. Danach können sich alle anmelden.</p><button class="red" data-owner>Als Admin einrichten</button>'); return; }
   const l = pList(), d = l.find(p => /^paul/i.test(p.name)) || l[0];
-  app.innerHTML = box(`<h2>Wer ist der Admin?</h2><p class="mut" style="margin:8px 0 14px">${l.length ? `${l.length} Spieler und ${mList().length} Spiele werden übernommen.` : 'Auf diesem Gerät liegen keine Spieler. Hast du eine Sicherung, lies sie zuerst ein.'}</p><form id="sf" novalidate>${l.length ? `<label for="sp" class="sm mut">Dein Nutzer</label><select id="sp">${l.map(p => `<option value="${p.id}" ${p === d ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>` : '<label for="sn" class="sm mut">Dein Name</label><input id="sn" maxlength="18" value="Paul">'}${pinIn('p1', 'Deine PIN (4 Ziffern)')}${pinIn('p2', 'PIN wiederholen')}${alertP}<div class="row wrap"><button class="red">Einrichten</button><button type="button" class="ghost" data-imp>Sicherung einlesen</button></div></form><input type="file" id="impf" accept=".json,application/json" hidden>`);
+  app.innerHTML = box(`<h2>Wer ist der Admin?</h2><p class="mut" style="margin:8px 0 14px">${l.length ? `${l.length} Spieler und ${mList().length} Spiele werden übernommen.` : 'Auf diesem Gerät liegen keine Spieler. Hast du eine Sicherung, lies sie zuerst ein.'}</p><form id="sf" novalidate>${l.length ? `<label for="sp" class="sm mut">Dein Nutzer</label><select id="sp">${l.map(p => `<option value="${p.id}" ${p === d ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>` : '<label for="sn" class="sm mut">Dein Name</label><input id="sn" maxlength="18" value="Paul">'}${pinIn('p1', 'Deine PIN (4 bis 12 Ziffern, besser 8 oder mehr)', 12)}${pinIn('p2', 'PIN wiederholen', 12)}${alertP}<div class="row wrap"><button class="red">Einrichten</button><button type="button" class="ghost" data-imp>Sicherung einlesen</button></div></form><input type="file" id="impf" accept=".json,application/json" hidden>`);
   $('#sf').onsubmit = e => { e.preventDefault(); attempt(async () => {
-    const pin = newPin(); let pid = $('#sp')?.value;
+    const pin = newPin(true); let pid = $('#sp')?.value;
     if (!pid) { const n = $('#sn').value.trim(); if (!n) throw { msg: 'Bitte gib einen Namen ein.' }; pid = uid(); DB.players[pid] = { id: pid, name: n, av: 'fuchs', col: COL[0], fav: 0, t: Date.now() }; local(); }
     const c = { owner: setupU.uid, admin: pid }; await fb.set('dartsConfig', 'main', c); conf = c;
     for (const p of pList()) { const r = { name: p.name, av: p.av || 'fuchs', col: p.col, t: p.t || 0 }; await fb.set('dartsRoster', p.id, r); roster[p.id] = { ...roster[p.id], ...r, id: p.id }; }
@@ -211,7 +220,7 @@ function gateSetup(box) {
 }
 const again = () => { if (!fb) return void cloud().catch(() => { cerr = 'fehler'; redraw(); }); if (cerr) watch(); if (C.pid) { verify(); flush(); } showStatus(); };
 addEventListener('online', again); addEventListener('offline', redraw);
-document.addEventListener('visibilitychange', () => document.hidden ? flush() : again());
+document.addEventListener('visibilitychange', () => { document.hidden ? flush() : again(); beat(true); });
 const cache = {};
 function stateOf(id) { const m = DB.matches[id], c = cache[id]; if (c && c.d === m.d) return c.S; const S = E.replay(m); cache[id] = { d: m.d, S }; return S; }
 const mList = () => Object.values(DB.matches).sort((a, b) => b.t0 - a.t0), pList = () => Object.values(DB.players).sort((a, b) => (b.id === C.pid) - (a.id === C.pid) || a.t - b.t);
@@ -298,14 +307,17 @@ const hm = t => new Date(t).toLocaleTimeString('de-DE', { hour: '2-digit', minut
 /* ================= Ansichten ================= */
 let view = 'home', G = null, su = null, A = { gr: 'd', cat: 'all', p: null, scope: 'all', mode: 'all', v: 'pts', di: 'all', ex: false, leg: 'all' }, resId = null, resP = 0, hf = 'all';
 const NAV = [['home', 'Spielen', '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 12l8-8"/>'], ['ana', 'Analyse', '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'], ['hist', 'Verlauf', '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/>'], ['pl', 'Spieler', '<circle cx="12" cy="8" r="4"/><path d="M4 21q1-7 8-7t8 7"/>']];
-const nav = () => `<nav>${NAV.map(([k, n, i]) => `<button data-go="${k}" ${view === k ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${i}</svg>${n}</button>`).join('')}</nav>`;
+const NAVA = ['adm', 'Admin', '<path d="M12 3l8 3v6q0 6-8 9-8-3-8-9V6z"/><path d="M8.500 12l2.500 2.500 4.500-5"/>'];
+const nav = () => `<nav>${(C.adm ? [...NAV, NAVA] : NAV).map(([k, n, i]) => `<button data-go="${k}" ${view === k ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${i}</svg>${n}</button>`).join('')}</nav>`;
 function note(t) { $('#note')?.remove(); const d = document.createElement('div'); d.id = 'note'; d.setAttribute('role', 'status'); d.textContent = t; document.body.append(d); setTimeout(() => d.remove(), 3200); }
 function go(v) { view = v; render(); app.scrollIntoView(); scrollTo(0, 0); }
 function render() {
+  beatSoon(); watchOnline();
   if (view === 'game') return drawGame();
   if (!C.pid) return gate();
+  if (view === 'adm' && !C.adm) view = 'home';
   if (!pList().length) { app.innerHTML = '<main><h1>Wurflinie</h1><p class="mut" role="status">Spieler und Spiele werden geladen …</p></main>'; return; }
-  app.innerHTML = `<main>${{ home, setup, ana, hist, pl: players, res: result }[view]()}</main>` + nav();
+  app.innerHTML = `<main>${{ home, setup, ana, hist, pl: players, res: result, adm: admin }[view]()}</main>` + nav();
   if (view === 'ana') anaDraw(); if (view === 'res') resDraw();
 }
 const icon = m => { const t = M[m].ic; return `<svg viewBox="0 0 46 46" aria-hidden="true"><circle cx="23" cy="23" r="23" fill="${M[m].tr ? '#f4e8ca' : '#08271e'}"/><circle cx="23" cy="23" r="19.500" fill="none" stroke="${M[m].tr ? '#12814f' : '#d62b39'}" stroke-width="3"/><text x="23" y="23" dy=".36em" text-anchor="middle" font-family="Barlow Condensed,sans-serif" font-weight="700" font-size="${t.length > 3 ? 14 : 18}" fill="${M[m].tr ? '#0a1f18' : '#f4e8ca'}">${t}</text></svg>`; };
@@ -347,7 +359,7 @@ function newGame(c) {
 /* ================= Spielbildschirm ================= */
 let bt = 0;
 function openGame(id) {
-  clearTimeout(bt); const c = DB.matches[id]; G = { id, c, S: E.replay(c), mult: 1 }; view = 'game';
+  clearTimeout(bt); const c = DB.matches[id]; G = { id, c, S: E.replay(c), mult: 1 }; view = 'game'; beatSoon(); watchOnline();
   app.innerHTML = `<div id="game"><div class="top"><button data-leave aria-label="Spiel verlassen"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><b class="gr" id="ttl"></b><button data-call aria-label="Ansager"></button><button data-live>Statistik</button>${c.mode === 'free' ? '<button data-fin class="end">Fertig</button>' : ''}</div><div id="pan"></div><div id="vis"></div><div id="hint" aria-live="polite"></div><div id="inp"></div><div class="ft"><button class="ghost" data-miss>Daneben</button><button class="ghost" data-inp></button><button class="crm" data-undo>Rückgängig</button></div></div>`;
   drawInput(); drawGame(); botCheck(700);
 }
@@ -597,13 +609,46 @@ function drawTrend(sel = -1) {
 }
 let rz = 0; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => view === 'ana' && drawTrend(), 150); });
 
+/* ================= Online-Anzeige und Admin-Fenster =================
+   Jedes Gerät meldet jede Minute und bei jedem Wechsel, was offen ist (dartsOnline/{pid}). Lesen darf das nur der Admin. */
+let bk = '', bto = 0, ON = {}, unon = null, onerr = false;
+function beat(force) {
+  if (!fb || !user || !C.pid || !unsub || navigator.onLine === false) return;
+  const o = { on: !document.hidden, v: view, m: view === 'game' ? G.id : '' }, k = JSON.stringify(o); if (!force && k === bk) return;
+  bk = k; fb.beat(C.pid, o).catch(() => {});
+}
+function beatSoon() { clearTimeout(bto); bto = setTimeout(beat, 1200); }
+setInterval(() => { if (!document.hidden) beat(true); }, 60000);
+setInterval(() => { if (view === 'adm' && !document.hidden) redraw(); }, 15000);
+function watchOnline() {
+  if (view !== 'adm' || !C.adm || !fb) { unon?.(); unon = null; return; }
+  if (!unon) unon = fb.online(l => { onerr = false; ON = {}; for (const o of l) if (okId.test(o.id)) ON[o.id] = o; redraw(); }, () => { onerr = true; redraw(); });
+}
+const isOn = p => ON[p.id]?.on === true && Date.now() - ON[p.id].t < 150000;
+const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 2 ? 'gerade eben' : m < 60 ? `vor ${m} Minuten` : m < 1440 && new Date(t).getDate() === new Date().getDate() ? `heute um ${hm(t)}` : `${dt(t)}, ${hm(t)}`; };
+function doing(p) {
+  const o = ON[p.id], T = { home: 'Auf der Startseite', setup: 'Richtet ein Spiel ein', ana: 'Schaut die Analyse an', hist: 'Im Verlauf', res: 'Schaut ein Ergebnis an', pl: 'Bei Spielern und Einstellungen', adm: 'Im Admin-Fenster' };
+  if (o.v !== 'game') return `<span class="mut sm">${Object.hasOwn(T, o.v) ? T[o.v] : 'In der App'}</span>`;
+  const m = okId.test(o.m) ? DB.matches[o.m] : null; if (!m) return '<span class="mut sm">Startet gerade ein Spiel</span>';
+  const S = stateOf(m.id), st = m.pl.map((q, i) => { const d = S.darts.filter(x => x.p === i), a = d.length ? 'Ø ' + f1(d.reduce((s, x) => s + x.pts, 0) / d.length * 3) : 'noch kein Dart'; return `<span class="row sp sm"><span>${esc(who(q).name)}</span><span>${m.mode === 'x01' ? `Rest <b>${S.P[i].rem}</b> · ${a}` : m.mode === 'free' ? `${d.length} Darts · ${a}` : `${d.length} Darts`}</span></span>`; }).join('');
+  return `<span class="sm">Spielt gerade <b>${esc(mName(m))}</b>${M[m.mode].tr ? ' (Training)' : ''}</span>${st}`;
+}
+function admin() {
+  const l = pList(), on = l.filter(isOn), d0 = new Date().setHours(0, 0, 0, 0);
+  const row = (p, body, btn = '') => `<div class="ar">${av(p)}<div class="gr"><b class="n" style="font-size:22px">${esc(p.name)}</b>${body}</div>${btn}</div>`;
+  return `<h1>Admin</h1>${resets.length ? `<button class="red" data-go="pl" style="margin-top:14px">${resets.length === 1 ? '1 PIN-Anfrage' : resets.length + ' PIN-Anfragen'} ansehen</button>` : ''}
+  <section><h2>Jetzt online: ${on.length}</h2>${onerr ? '<p class="mut">Die Online-Anzeige ist gesperrt. Trag die neuen Regeln in Firebase ein und lade die App neu.</p>' : on.length ? on.map(p => row(p, doing(p), ON[p.id].v === 'game' && DB.matches[ON[p.id].m] ? `<button data-res="${ON[p.id].m}">Ansehen</button>` : '')).join('') : '<p class="mut">Gerade ist niemand online.</p>'}</section>
+  <section><h2>Alle Nutzer</h2>${l.map(p => { const n = mList().filter(m => m.pl.some(q => q.id === p.id)), h = n.filter(m => m.t0 >= d0).length; return row(p, `<span class="mut sm">${isOn(p) ? 'Online' : ON[p.id]?.t ? 'Zuletzt online: ' + ago(ON[p.id].t) : 'War noch nicht online'}</span><span class="mut sm">${h} heute, ${n.length} Spiele insgesamt · ${inUse(roster?.[p.id]) ? 'PIN festgelegt' : 'noch keine PIN'}</span>`, `<button class="ghost" data-edit="${p.id}">Ändern</button>`); }).join('')}</section>
+  <section><h2>Neue Anmeldungen</h2><p class="mut">${isOpen() ? 'Offen: Jeder mit dem Link kann einen Nutzer anlegen oder einen ohne PIN übernehmen und danach alle Spiele sehen. Sperre das, sobald alle dabei sind.' : 'Gesperrt: Nur bestehende Nutzer mit PIN kommen in die App. PIN-Anfragen funktionieren weiter.'}</p><button class="${isOpen() ? 'red' : ''}" data-open style="margin-top:12px">${isOpen() ? 'Neue Anmeldungen sperren' : 'Neue Anmeldungen erlauben'}</button></section>`;
+}
+
 /* ================= Spieler & Einstellungen ================= */
 function players() {
   const sw = (k, t) => `<label class="sw">${t}<input type="checkbox" id="s-${k}" data-set="${k}" ${cfgS[k] ? 'checked' : ''}></label>`;
   const S = full ? 'Der Speicher ist voll. Erstelle eine Sicherung und lösche alte Spiele im Verlauf.' : C.adm ? 'Zusätzlich kannst du alles als Datei sichern oder eine frühere Sicherung einlesen.' : 'Zusätzlich kannst du alles als Datei sichern.';
   return `<div class="row sp"><h1>Spieler</h1>${C.adm ? '<button class="red" data-newp>Neuer Spieler</button>' : ''}</div>${resets.length ? `<section class="ask"><h2>PIN-Anfragen</h2><p class="mut" style="margin:6px 0">Frag kurz nach, ob die Anfrage wirklich von der Person kommt.</p>${resets.map(r => `<div class="row wrap" style="padding:10px 0;border-top:1px solid var(--ln)"><span class="gr"><b>${esc(roster[r.pid].name)}</b> <span class="mut sm">${dt(+r.t || 0)}, ${hm(+r.t || 0)}</span></span><button class="red" data-yesr="${esc(r.id)}">Freigeben</button><button class="ghost" data-nor="${esc(r.id)}">Ablehnen</button></div>`).join('')}</section>` : ''}<div class="pcs" style="margin-top:14px">${pList().map(p => { const s = E.x01Stats(collect(p.id, 'all', 'x01', 'all')), w = mList().filter(m => m.done && m.pl.length > 1 && m.pl[m.w]?.id === p.id).length; return `<button data-edit="${p.id}">${av(p)}<span class="gr"><b class="n" style="font-size:25px">${esc(p.name)}</b><br><span class="mut sm">${s.darts ? `Ø ${f1(s.avg)} · ` : ''}${w} ${w === 1 ? 'Sieg' : 'Siege'}${s.b['180'] ? ` · ${s.b['180']}× 180` : ''}</span></span><span class="mut sm">${C.adm || p.id === C.pid ? 'Ändern' : ''}</span></button>`; }).join('')}</div>
   <section><h2>Einstellungen</h2>${sw('caller', 'Ansager liest Punkte vor')}<label class="sw">Sprache des Ansagers<select id="s-lang" data-set="lang"><option value="en">Englisch</option><option value="de" ${cfgS.lang === 'de' ? 'selected' : ''}>Deutsch</option></select></label>${sw('sound', 'Geräusch beim Einschlag')}${sw('wide', 'Doppel- und Triple-Ringe zum Tippen breiter zeichnen')}</section>
-  <section><h2>Angemeldet als ${esc(DB.players[C.pid]?.name || '')}${C.adm ? ' (Admin)' : ''}</h2><p class="mut" id="cst2" role="status">${esc(status())}</p><button class="ghost" data-out style="margin-top:12px">Abmelden</button></section>
+  <section><h2>Angemeldet als ${esc(DB.players[C.pid]?.name || '')}${C.adm ? ' (Admin)' : ''}</h2><p class="mut" id="cst2" role="status">${esc(status())}</p><p class="mut sm" style="margin-top:6px">${C.adm ? 'Im Admin-Fenster siehst du, wer online ist.' : esc(adminName()) + ' sieht als Admin, wann du online bist und was du gerade spielst.'}</p><div class="row wrap" style="margin-top:12px">${user && !user.mail.endsWith('@wurflinie.example.com') ? '' : '<button data-newpin>PIN ändern</button>'}<button class="ghost" data-out>Abmelden</button></div></section>
   <section><h2>Sicherungsdatei</h2><p class="mut">${S}</p><div class="row wrap" style="margin-top:12px"><button data-exp="json">Sicherung erstellen</button><button data-exp="csv">Alle Würfe als Tabelle (CSV)</button>${C.adm ? '<button class="ghost" data-imp>Sicherung einlesen</button><input type="file" id="impf" accept=".json,application/json" hidden>' : ''}</div></section>`;
 }
 let ed = null;
@@ -661,9 +706,13 @@ const ACT = {
   esave: () => { keep(); ed.name = ed.name.trim(); if (!ed.name) { note('Bitte gib einen Namen ein.'); return $('#en').focus(); } const nw = ed.neu; delete ed.neu; put('players', ed.id, ed); dlg.close(); if (nw && view === 'setup') su.pl.push({ id: ed.id }); render(); },
   edel: () => { const id = ed.id; ask('Spieler löschen?', 'Die gespielten Spiele bleiben im Verlauf, die Analyse des Spielers verschwindet.', 'Löschen', () => { put('players', id, null); if (su) su.pl = su.pl.filter(p => p.id !== id); render(); }); },
   exp, who: id => pick(id), forgot, owner, unwait: async () => { const w = C.wait; delete C.wait; saveC(); try { await fb.del('dartsResets', w.uid); await fb.logout(); } catch {} render(); },
-  out: () => { const n = Object.keys(Q()).length, go2 = async () => { leaveUser(); try { await fb?.logout(); } catch {} }; if (!n) return go2(); ask('Noch nicht alles hochgeladen', 'Der Rest bleibt auf diesem Gerät und wird hochgeladen, wenn du dich hier wieder anmeldest.', 'Trotzdem abmelden', go2); },
+  out: async () => { await Promise.race([flush(), new Promise(r => setTimeout(r, 1500))]); if (!C.pid) return; const n = Object.keys(Q()).length, go2 = async () => { try { await Promise.race([fb.beat(C.pid, { on: false, v: '', m: '' }), new Promise(r => setTimeout(r, 1200))]); } catch {} leaveUser(); try { await fb?.logout(); } catch {} }; if (!n) return go2(); ask('Noch nicht alles hochgeladen', 'Der Rest bleibt auf diesem Gerät und wird hochgeladen, wenn du dich hier wieder anmeldest.', 'Trotzdem abmelden', go2); },
   yesr: async id => { const r = resets.find(q => q.id === id); if (!r) return; try { await fb.approve(r); note('Neue PIN freigegeben'); } catch { note('Freigeben hat nicht geklappt.'); } },
   nor: async id => { try { await fb.del('dartsResets', id); note('Anfrage abgelehnt'); } catch { note('Ablehnen hat nicht geklappt.'); } },
+  newpin: () => { if (!user) return note('Dafür brauchst du Internet.'); const a = C.pid === conf?.admin; sheet('PIN ändern', 'Auf deinen anderen Geräten meldest du dich danach neu an.', pinIn('p0', 'Bisherige PIN', a ? 12 : 4) + twoPins(C.pid), 'Ändern', async () => {
+    const neu = newPin(a); try { await fb.changePin(secret($('#p0').value), secret(neu)); } catch (e) { throw /credential|password/.test(e?.code) ? { msg: 'Die bisherige PIN stimmt nicht.' } : e; } dlg.close(); note('PIN geändert');
+  }); },
+  open: async () => { const o = !isOpen(); try { await fb.update('dartsConfig', 'main', { open: o }); conf = { ...conf, open: o }; note(o ? 'Neue Anmeldungen sind erlaubt' : 'Neue Anmeldungen sind gesperrt'); } catch { note('Das hat nicht geklappt. Sind die neuen Regeln eingetragen?'); } render(); },
   free: () => { const p = ed; ask('PIN entfernen?', `${p.name} wird abgemeldet. Danach kann jeder mit dem Link diesen Nutzer übernehmen und eine neue PIN festlegen.`, 'PIN entfernen', async () => { try { await fb.set('dartsRoster', p.id, { uid: '', mail: '' }); note('PIN entfernt'); } catch { note('Das hat nicht geklappt.'); } }); },
   imp: () => $('#impf').click()
 };

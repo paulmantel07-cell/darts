@@ -199,7 +199,7 @@
     if (S.mode !== 'c121' && !LEGGED[S.mode]) P.r++;
     const max = rounds(S); if (max && P.r > max) P.done = true;
     if (max && S.P.every(q => q.done || q.out)) return finish(S);
-    do S.cur = (S.cur + 1) % S.n; while (S.P[S.cur].out || S.P[S.cur].done);
+    let g = 0; do S.cur = (S.cur + 1) % S.n; while ((S.P[S.cur].out || S.P[S.cur].done) && ++g <= S.n);
   }
 
   const parse = str => str ? str.split(';').map(t => { const [s, m, x, y, e] = t.split(',').map(Number); return { s, m, x, y, e }; }) : [];
