@@ -1,7 +1,7 @@
 // Quelle von fb.js. Bauen: npm i firebase esbuild && npx esbuild fb.src.js --bundle --minify --format=esm --outfile=fb.js
 import { initializeApp } from 'firebase/app';
 import { initializeAuth, indexedDBLocalPersistence, browserLocalPersistence, EmailAuthProvider, reauthenticateWithCredential, updatePassword, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut } from 'firebase/auth';
-import { getFirestore, collection, doc, setDoc, updateDoc, deleteDoc, getDocFromServer, getDocsFromServer, onSnapshot, query, where, orderBy, serverTimestamp, Timestamp, writeBatch } from 'firebase/firestore';
+import { getFirestore, collection, doc, setDoc, updateDoc, deleteDoc, getDocFromServer, getDocsFromServer, onSnapshot, query, where, orderBy, serverTimestamp, Timestamp, writeBatch, limit } from 'firebase/firestore';
 export function start(cfg) {
   // Eigener App-Name: Die Anmeldung hier ist von der in Vorratsmaster getrennt.
   const app = initializeApp(cfg, 'darts'), auth = initializeAuth(app, { persistence: [indexedDBLocalPersistence, browserLocalPersistence] }), fs = getFirestore(app);
@@ -12,6 +12,14 @@ export function start(cfg) {
     register: (m, p) => createUserWithEmailAndPassword(auth, m, p).then(r => u(r.user)),
     logout: () => signOut(auth),
     changePin: (old, neu) => reauthenticateWithCredential(auth.currentUser, EmailAuthProvider.credential(auth.currentUser.email, old)).then(() => updatePassword(auth.currentUser, neu)),
+    // Neue Anmeldungen: Anfrage in dartsJoin, Code in dartsCodes (liest nur der Admin)
+    join: (uid, o) => setDoc(D('dartsJoin', uid), { ...o, n: 0, guess: '', ready: false, t: serverTimestamp() }),
+    mine: (uid, cb, err) => onSnapshot(D('dartsJoin', uid), s => { if (!s.metadata.hasPendingWrites && !s.metadata.fromCache) cb(s.data() || null); }, err),
+    guess: (uid, n, guess) => updateDoc(D('dartsJoin', uid), { n, guess }),
+    joins: (cb, err) => onSnapshot(query(collection(fs, 'dartsJoin'), orderBy('t', 'desc'), limit(20)), s => cb(s.docs.map(d => ({ ...d.data(), id: d.id, t: d.data({ serverTimestamps: 'estimate' }).t?.toMillis?.() || 0 }))), err),
+    codes: (cb, err) => onSnapshot(collection(fs, 'dartsCodes'), s => cb(s.docs.map(d => ({ id: d.id, code: d.data().code, t: d.data({ serverTimestamps: 'estimate' }).t?.toMillis?.() || 0 }))), err),
+    code: (id, code) => { const b = writeBatch(fs); b.set(D('dartsCodes', id), { code, t: serverTimestamp() }); b.update(D('dartsJoin', id), { ready: true, n: 0, guess: '' }); return b.commit(); },
+    unjoin: id => { const b = writeBatch(fs); b.delete(D('dartsJoin', id)); b.delete(D('dartsCodes', id)); return b.commit(); },
     beat: (pid, o) => setDoc(D('dartsOnline', pid), { ...o, t: serverTimestamp() }),
     online: (cb, err) => onSnapshot(collection(fs, 'dartsOnline'), s => cb(s.docs.map(d => ({ ...d.data(), id: d.id, t: d.data({ serverTimestamps: 'estimate' }).t?.toMillis?.() || 0 }))), err),
     set: (c, id, o) => setDoc(D(c, id), o, { merge: true }), update: (c, id, o) => updateDoc(D(c, id), o), del: (c, id) => deleteDoc(D(c, id)),
