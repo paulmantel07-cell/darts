@@ -38,12 +38,24 @@ service cloud.firestore {
     function dartsMe() {
       return request.auth.token.email.split('-')[0];
     }
-    function dartsMember() {
-      return dartsPin()
-        && get(/databases/$(database)/documents/dartsRoster/$(dartsMe())).data.uid == request.auth.uid;
-    }
     function dartsConf() {
       return get(/databases/$(database)/documents/dartsConfig/main).data;
+    }
+    function dartsLocked() {
+      return dartsConf().get('lock', false) == true;
+    }
+    // Notfall-Sperre: Beim Admin gilt nur noch die eine Anmeldung, die den Notfall ausgelöst hat.
+    // Alle anderen Nutzer müssen schon vor der Sperre angemeldet gewesen sein.
+    function dartsSessionOk() {
+      return !dartsLocked()
+        || request.auth.token.auth_time == dartsConf().keep
+        || (dartsMe() != dartsConf().admin
+          && request.auth.token.auth_time * 1000 <= dartsConf().lockT.toMillis());
+    }
+    function dartsMember() {
+      return dartsPin()
+        && get(/databases/$(database)/documents/dartsRoster/$(dartsMe())).data.uid == request.auth.uid
+        && dartsSessionOk();
     }
     function dartsAdmin() {
       return signedIn() && (
@@ -54,7 +66,7 @@ service cloud.firestore {
 
     // Hat der Admin neue Anmeldungen gesperrt?
     function dartsOpen() {
-      return dartsConf().get('open', true) == true;
+      return dartsConf().get('open', true) == true && !dartsLocked();
     }
     // Hat diese Person den richtigen Code vom Admin eingegeben? 5 Versuche, 30 Minuten gültig.
     function dartsCodeOk(pid) {
@@ -87,8 +99,11 @@ service cloud.firestore {
         resource.data.owner == request.auth.uid
         || (
           dartsAdmin()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['open'])
-          && request.resource.data.open is bool
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['open', 'lock', 'lockT', 'keep'])
+          && request.resource.data.get('open', true) is bool
+          && request.resource.data.get('lock', false) is bool
+          && request.resource.data.get('keep', 0) is int
+          && request.resource.data.get('lockT', request.time) is timestamp
         )
       );
       allow delete: if signedIn() && resource.data.owner == request.auth.uid;
@@ -111,8 +126,7 @@ service cloud.firestore {
         // Nutzer ohne PIN übernehmen
         || (
           dartsPin() && dartsMe() == pid && dartsOpen()
-          // Nur der Admin selbst braucht beim Einrichten keinen Code
-          && (dartsConf().admin == pid || dartsCodeOk(pid))
+          && dartsCodeOk(pid)
           && resource.data.get('uid', '') == ''
           && request.resource.data.uid == request.auth.uid
           && request.resource.data.mail == request.auth.token.email
@@ -131,7 +145,7 @@ service cloud.firestore {
     match /dartsResets/{uid} {
       allow get: if signedIn() && (request.auth.uid == uid || dartsAdmin());
       allow list: if dartsAdmin();
-      allow create: if dartsPin() && request.auth.uid == uid
+      allow create: if dartsPin() && request.auth.uid == uid && !dartsLocked()
         && request.resource.data.pid == dartsMe()
         && request.resource.data.mail == request.auth.token.email
         && request.resource.data.keys().hasOnly(['pid', 'mail', 't'])
@@ -172,6 +186,15 @@ service cloud.firestore {
     // Die Codes selbst. Lesen und schreiben darf sie nur der Admin.
     match /dartsCodes/{uid} {
       allow read, write: if dartsAdmin();
+    }
+
+    // Geräte, die gerade als Admin angemeldet sind
+    match /dartsAdmins/{sid} {
+      allow read, delete: if dartsAdmin();
+      allow create, update: if dartsAdmin()
+        && request.resource.data.keys().hasOnly(['uid', 'dev', 'since', 'mail', 't'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.t == request.time;
     }
 
     // Spiele und Profile. Löschen heißt: v wird null, das darf nur der Admin.
