@@ -542,7 +542,30 @@ function collect(pid, scope, mode, leg, cat) {
   });
 }
 let AD = null;
+/* Rangliste: R.on sichtbar, R.m Monat (JJJJ-MM), 'all' oder '' für den neuesten, R.s Wertung */
+let R = { on: false, m: '', s: 'win' };
+const MIND = 30; // so viele Darts braucht man für die Average-Wertung
+const anaTabs = () => `<h1>Analyse</h1><div class="seg3 two" style="margin-top:14px"><button data-rk="" aria-pressed="${!R.on}">Spieler</button><button data-rk="1" aria-pressed="${R.on}">Rangliste</button></div>`;
+const monthName = k => new Date(k + '-15').toLocaleDateString('de-DE', { month: 'long', year: 'numeric' });
+function ranking() {
+  const ms = mList().filter(m => m.d), months = [...new Set(ms.map(m => mkey(m.t0)))], sel = R.m === 'all' || months.includes(R.m) ? R.m : months[0] || 'all', l = sel === 'all' ? ms : ms.filter(m => mkey(m.t0) === sel);
+  const rows = pList().map(p => {
+    const mine = l.filter(m => has(m, p.id)), g = mine.filter(m => m.done && !M[m.mode].tr && humans(m.pl).length > 1);
+    const st = E.x01Stats(mine.filter(m => m.mode === 'x01').map(m => ({ S: stateOf(m.id), p: m.pl.findIndex(q => q.id === p.id) })));
+    return { p, n: g.length, win: g.filter(m => m.pl[m.w]?.id === p.id).length, avg: st.avg, darts: st.darts, max: st.b['180'] };
+  });
+  const k = R.s, ok = r => k === 'avg' ? r.darts >= MIND : k === 'win' ? r.n > 0 : r.darts > 0, val = r => k === 'avg' ? Math.round(r.avg * 10) : r[k];
+  const l1 = rows.filter(ok).sort((a, b) => val(b) - val(a) || (k === 'win' ? a.n - b.n : 0) || b.avg - a.avg), l2 = rows.filter(r => !ok(r));
+  const tie = (a, b) => val(a) === val(b) && (k !== 'win' || a.n === b.n); let pos = 0;
+  const line = r => [k !== 'win' && `${r.win} ${r.win === 1 ? 'Sieg' : 'Siege'}`, k === 'win' && `aus ${r.n} ${r.n === 1 ? 'Spiel' : 'Spielen'}`, k !== 'avg' && r.darts > 0 && 'Ø ' + f1(r.avg), k === 'avg' && r.darts + ' Darts', k !== 'max' && `${r.max}× 180`].filter(Boolean).join(' · ');
+  const row = (r, i) => { if (i === 0 || !tie(l1[i - 1], r)) pos = i + 1; return `<button class="tc rk ${pos === 1 && val(r) > 0 ? 'first' : ''}" data-rp="${r.p.id}" data-rpm="${sel}"><span class="n pl">${pos}</span>${av(r.p)}<span class="gr"><b>${esc(r.p.name)}</b><span class="mut sm">${line(r)}</span></span><span class="n v">${k === 'avg' ? f1(r.avg) : r[k]}</span></button>`; };
+  const why = { win: 'Gezählt werden beendete Spiele gegen andere Nutzer. Training und Spiele nur gegen den Computer zählen nicht. Bei gleich vielen Siegen liegt vorne, wer dafür weniger Spiele gebraucht hat.', avg: `Average pro 3 Darts aus 501 & Co. Dafür braucht man mindestens ${MIND} Darts in diesem Zeitraum.`, max: 'Gezählt werden alle 180er aus 501 & Co., auch allein gespielt.' }[k];
+  return `${anaTabs()}<select id="rmon" aria-label="Zeitraum" style="margin-top:12px">${months.map(m => `<option value="${m}" ${m === sel ? 'selected' : ''}>${monthName(m)}</option>`).join('')}<option value="all" ${sel === 'all' ? 'selected' : ''}>Gesamte Zeit</option></select>
+  <div class="chips" style="margin-top:12px">${[['win', 'Siege'], ['avg', 'Average'], ['max', '180er']].map(([q, t]) => `<button data-rs="${q}" aria-pressed="${k === q}">${t}</button>`).join('')}</div>
+  <section>${l1.map(row).join('') || '<p>In diesem Zeitraum gibt es dafür noch keine Spiele.</p>'}${l2.length && l1.length ? `<p class="mut sm" style="margin-top:14px">Noch nicht in der Wertung: ${l2.map(r => esc(r.p.name)).join(', ')}</p>` : ''}<p class="mut sm" style="margin-top:14px">${why}</p></section>`;
+}
 function ana() {
+  if (R.on) return ranking();
   if (!DB.players[A.p]) A.p = pList()[0].id;
   if (/^m:/.test(A.scope) && !DB.matches[A.scope.slice(2)]?.pl.some(p => p.id === A.p)) A.scope = 'all';
   const all = mList().filter(m => m.pl.some(p => p.id === A.p)), months = [...new Set(all.map(m => mkey(m.t0)))], modes = [...new Set(all.filter(m => inCat(m, A.cat)).map(m => m.mode))], tn = A.cat === 'train', one = /^m:/.test(A.scope);
@@ -552,7 +575,7 @@ function ana() {
   const chip = (k, t) => `<button data-sc="${k}" aria-pressed="${A.scope === k}">${t}</button>`, mn = k => new Date(k + '-15').toLocaleDateString('de-DE', { month: 'long', year: 'numeric' });
   let legs = ''; if (one) { const S = stateOf(A.scope.slice(2)), ls = [...new Set(S.darts.map(d => d.set + '|' + d.leg))], ss = [...new Set(S.darts.map(d => d.set))]; if (ls.length > 1) legs = `<select id="aleg" aria-label="Leg oder Satz"><option value="all">Ganzes Spiel</option>${ss.length > 1 ? ss.map(s => `<option value="s${s}" ${A.leg === 's' + s ? 'selected' : ''}>Satz ${s}</option>`).join('') : ''}${ls.map(q => { const [s, l] = q.split('|'); return `<option value="${l}" ${A.leg === l ? 'selected' : ''}>${ss.length > 1 ? 'Satz ' + s + ', ' : ''}Leg ${l}</option>`; }).join('')}</select>`; }
   const est = D.filter(d => !d.e).length, bar = (t, v, mx, r, col) => `<div class="hb"><b>${t}</b><div class="bar"><i style="width:${mx ? v / mx * 100 : 0}%;${col ? 'background:' + col : ''}"></i></div><span>${r}</span></div>`;
-  const head = `<h1>Analyse</h1><div class="chips sc" style="margin-top:14px">${pList().map(p => `<button data-ap="${p.id}" aria-pressed="${A.p === p.id}" class="row">${av(p)}${esc(p.name)}</button>`).join('')}</div>
+  const head = `${/^m:/.test(A.scope) ? '<h1>Analyse</h1>' : anaTabs()}<div class="chips sc" style="margin-top:14px">${pList().map(p => `<button data-ap="${p.id}" aria-pressed="${A.p === p.id}" class="row">${av(p)}${esc(p.name)}</button>`).join('')}</div>
   ${one ? '' : `<div class="seg3" style="margin-top:12px">${[['all', 'Alles'], ['game', 'Spiele'], ['train', 'Training']].map(([k, t]) => `<button data-cat="${k}" aria-pressed="${A.cat === k}">${t}</button>`).join('')}</div>`}
   <div class="chips sc" style="margin-top:10px">${one ? `<button aria-pressed="true" data-sc="all">${esc(mName(DB.matches[A.scope.slice(2)]))} vom ${dt(DB.matches[A.scope.slice(2)].t0)} ×</button>` : ''}${tn && !one ? '' : chip('leg', 'Letztes Leg') + chip('set', 'Letzter Satz')}${chip('match', tn ? 'Letztes Training' : 'Letztes Spiel')}${chip('today', 'Heute')}${chip('7', '7 Tage')}${chip('30', '30 Tage')}${chip('all', 'Alles')}</div>
   <div class="row" style="margin-top:10px">${one ? legs : `<select id="amon" aria-label="Monat"><option value="">Monat wählen</option>${months.map(k => `<option value="${k}" ${A.scope === k ? 'selected' : ''}>${mn(k)}</option>`).join('')}</select><select id="amode" aria-label="Spielmodus"><option value="all">${tn ? 'Alle Trainings' : 'Alle Modi'}</option>${modes.map(k => `<option value="${k}" ${A.mode === k ? 'selected' : ''}>${M[k].n}</option>`).join('')}</select>`}</div>`;
@@ -738,9 +761,10 @@ const ACT = {
   mu: k => { G.mult = +k; document.querySelectorAll('[data-mu]').forEach(b => b.setAttribute('aria-pressed', b.dataset.mu === k)); },
   k: k => { if (!human()) return; let s = +k, m = G.mult; if (s === 50) { s = 25; m = 2; } else if (s === 25) m = m === 2 ? 2 : 1; hit({ s, m, ...E.randomIn(s, m), e: 0 }); ACT.mu('1'); },
   again: id => { const c = DB.matches[id], o = { ...c.o }; if (c.mode === 'killer') { const r = [...E.RING].sort(() => Math.random() - .5); o.nums = c.pl.map((_, i) => r[i % 20]); } newGame({ mode: c.mode, o, pl: [...c.pl.slice(1), c.pl[0]] }); },
-  undoend: id => { openGame(id); undo(); }, mana: id => { const c = DB.matches[id]; A = { ...A, p: (DB.players[c.pl[resP]?.id] ? c.pl[resP] : c.pl.find(p => DB.players[p.id])).id, scope: 'm:' + id, leg: 'all', di: 'all' }; go('ana'); },
+  undoend: id => { openGame(id); undo(); }, mana: id => { R.on = false; const c = DB.matches[id]; A = { ...A, p: (DB.players[c.pl[resP]?.id] ? c.pl[resP] : c.pl.find(p => DB.players[p.id])).id, scope: 'm:' + id, leg: 'all', di: 'all' }; go('ana'); },
   resp: i => { resP = +i; render(); }, delm: id => ask('Spiel löschen?', 'Alle Würfe daraus verschwinden auch aus der Analyse.', 'Löschen', () => { put('matches', id, null); go('hist'); }),
   gr: k => { A.gr = k; $('#trsec').outerHTML = trendSec(); drawTrend(); },
+  rk: k => { R.on = !!k; render(); }, rs: k => { R.s = k; render(); }, rp: (id, b) => { R.on = false; A.p = id; A.scope = b.dataset.rpm; A.mode = 'all'; A.cat = 'all'; A.leg = 'all'; go('ana'); },
   hk: k => { H.k = k; H.n = 30; H.q = ''; render(); }, hp: k => { H.p = k; H.q = ''; H.n = 30; render(); }, hq: k => { H.q = k; H.n = 30; render(); scrollTo(0, 0); }, hn: () => { H.n += 30; render(); }, ap: k => { A.p = k; render(); }, sc: k => { A.scope = k; A.leg = 'all'; render(); }, av: k => { A.v = k; document.querySelectorAll('[data-av]').forEach(b => b.setAttribute('aria-pressed', b.dataset.av === k)); anaDraw(); }, di: k => { A.di = k; render(); }, ex: () => { A.ex = !A.ex; render(); },
   close: () => dlg.close(), ph: () => $('#phf').click(), phx: () => { keep(); delete ed.photo; drawEd(); }, fig: k => { keep(); ed.av = k; delete ed.photo; drawEd(); }, col: k => { keep(); ed.col = k; drawEd(); },
   esave: () => { keep(); ed.name = ed.name.trim(); if (!ed.name) { note('Bitte gib einen Namen ein.'); return $('#en').focus(); } const nw = ed.neu; delete ed.neu; put('players', ed.id, ed); dlg.close(); if (nw && view === 'setup') su.pl.push({ id: ed.id }); render(); },
@@ -762,7 +786,7 @@ document.addEventListener('change', e => {
   if (t.id === 'phf' && t.files[0]) photo(t.files[0]); else if (t.id === 'impf' && t.files[0]) imp(t.files[0]);
   else if (t.id === 'cst') { const n = Math.round(+v); if (n >= 2 && n <= 9999) su.o.start = n; render(); } else if (t.dataset.hc) { const n = Math.round(+v); su.pl[t.dataset.hc].start = n >= 2 && n <= 9999 ? n : 0; }
   else if (t.id === 'ts') { su.o.ts = +v; if (su.o.ts === 25 && su.o.tm > 2) su.o.tm = 2; render(); } else if (t.id === 'tm') su.o.tm = +v;
-  else if (t.id === 'amon') { A.scope = v || 'all'; render(); } else if (t.id === 'amode') { A.mode = v; render(); } else if (t.id === 'aleg') { A.leg = v; render(); }
+  else if (t.id === 'rmon') { R.m = v; render(); } else if (t.id === 'amon') { A.scope = v || 'all'; render(); } else if (t.id === 'amode') { A.mode = v; render(); } else if (t.id === 'aleg') { A.leg = v; render(); }
   else if (t.dataset.set) { cfgS[t.dataset.set] = t.type === 'checkbox' ? t.checked : v; saveS(); if (t.dataset.set !== 'wide' && cfgS.caller) say('Game on!', 'Los geht es!'); }
 });
 document.addEventListener('input', e => { if (e.target.id === 'bl') { su.bot = +e.target.value; $('#blt').textContent = 'Ø ca. ' + su.bot; } });
