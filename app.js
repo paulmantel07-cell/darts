@@ -305,7 +305,7 @@ const dt = t => new Date(t).toLocaleDateString('de-DE', { day: 'numeric', month:
 const hm = t => new Date(t).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
 
 /* ================= Ansichten ================= */
-let view = 'home', G = null, su = null, A = { gr: 'd', cat: 'all', p: null, scope: 'all', mode: 'all', v: 'pts', di: 'all', ex: false, leg: 'all' }, resId = null, resP = 0, hf = 'all';
+let view = 'home', G = null, su = null, A = { gr: 'd', cat: 'all', p: null, scope: 'all', mode: 'all', v: 'pts', di: 'all', ex: false, leg: 'all' }, resId = null, resP = 0;
 const NAV = [['home', 'Spielen', '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 12l8-8"/>'], ['ana', 'Analyse', '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'], ['hist', 'Verlauf', '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/>'], ['pl', 'Spieler', '<circle cx="12" cy="8" r="4"/><path d="M4 21q1-7 8-7t8 7"/>']];
 const NAVA = ['adm', 'Admin', '<path d="M12 3l8 3v6q0 6-8 9-8-3-8-9V6z"/><path d="M8.500 12l2.500 2.500 4.500-5"/>'];
 const nav = () => `<nav>${(C.adm ? [...NAV, NAVA] : NAV).map(([k, n, i]) => `<button data-go="${k}" ${view === k ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${i}</svg>${n}</button>`).join('')}</nav>`;
@@ -477,10 +477,50 @@ function result() {
   ${C.adm ? `<button class="ghost" style="margin-top:28px" data-delm="${c.id}">Spiel löschen</button>` : ''}`;
 }
 function resDraw() { hitD = stateOf(resId).darts.filter(d => d.p === resP).map(d => ({ d, c: '#ffd84a' })); hitDraw(); }
+/* Verlauf: Wer hat wann gegen wen gespielt? H.k Spiele oder Training, H.p Spieler, H.q Gegner, H.n Anzahl */
+let H = { k: 'duel', p: '', q: '', n: 30 };
+const solo = m => !!M[m.mode].tr || m.pl.length < 2, has = (m, id) => m.pl.some(p => p.id === id);
+const UNIT = { killer: 'Leben', atc: 'Felder', baseball: 'Runs' };
+const unit = S => S.o.sets > 1 && E.LEGGED[S.mode] ? 'Sätze' : E.LEGGED[S.mode] ? 'Legs' : UNIT[S.mode] || 'Punkte';
+const points = (S, i) => { const P = S.P[i]; return S.o.sets > 1 && E.LEGGED[S.mode] ? P.sets : E.LEGGED[S.mode] ? P.allLegs : S.mode === 'killer' ? P.lives : P.score; };
+const dayName = t => { const n = Math.round((day0() - new Date(t).setHours(0, 0, 0, 0)) / 864e5); return n === 0 ? 'Heute' : n === 1 ? 'Gestern' : new Date(t).toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long', ...(new Date(t).getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }) }); };
+const avgOf = (m, S, i) => m.mode === 'x01' || m.mode === 'free' ? 'Ø ' + f1(E.liveAvg(S, i)) : '';
+/* Siege von a und b in Spielen, die nur die beiden gegeneinander hatten */
+function duels(a, b) { const l = mList().filter(m => m.done && !solo(m) && m.pl.length === 2 && has(m, a) && has(m, b)), w = id => l.filter(m => m.pl[m.w]?.id === id).length; return { n: l.length, a: w(a), b: w(b) }; }
+function gameCard(m) {
+  const S = stateOf(m.id), w = m.done ? S.winner : null, live = !m.done && Date.now() - m.t1 < 9e5;
+  const tag = m.done ? w === -1 ? 'Unentschieden' : '' : live ? 'Läuft gerade' : 'Nicht beendet';
+  const top = `<span class="hm"><span>${hm(m.t0)} Uhr · ${esc(mName(m))}${m.pl.length > 2 ? ` · ${m.pl.length} Spieler` : ''}</span>${tag ? `<b class="${live ? 'live' : ''}">${tag}</b>` : ''}</span>`;
+  if (m.pl.length > 2) {
+    const o = m.pl.map((p, i) => i).sort((a, b) => (b === w) - (a === w) || points(S, b) - points(S, a));
+    return `<button class="gc" data-res="${m.id}">${top}${o.map(i => { const p = who(m.pl[i]); return `<span class="hr ${i === w ? 'won' : ''}">${av(p)}<span class="gr"><b>${esc(p.name)}</b>${i === w ? '<i>Sieger</i>' : ''}</span><span class="mut sm">${avgOf(m, S, i)}</span><span class="n">${points(S, i)}</span></span>`; }).join('')}<span class="hu">${unit(S)}</span></button>`;
+  }
+  const side = i => { const p = who(m.pl[i]); return `<span class="hs ${i === w ? 'won' : ''}">${av(p)}<b>${esc(p.name)}</b><span class="mut sm">${!m.done && m.mode === 'x01' ? `Rest ${S.P[i].rem} · ` : ''}${avgOf(m, S, i)}</span>${i === w ? '<i>Sieger</i>' : ''}</span>`; };
+  return `<button class="gc" data-res="${m.id}">${top}<span class="hv">${side(0)}<span class="hx"><span class="n">${points(S, 0)} : ${points(S, 1)}</span><span class="hu">${unit(S)}</span></span>${side(1)}</span></button>`;
+}
+function trainCard(m) {
+  const S = stateOf(m.id), p = who(m.pl[0]), n = S.darts.length, a = avgOf(m, S, 0), v = a || (m.mode === 'c121' ? S.P[0].made : points(S, 0)), u = a ? '' : m.mode === 'c121' ? 'Finishes' : m.mode === 'precision' ? 'Treffer' : unit(S);
+  return `<button class="tc" data-res="${m.id}">${av(p)}<span class="gr"><b>${esc(p.name)}</b><span class="mut sm">${hm(m.t0)} Uhr · ${m.mode === 'x01' ? esc(mName(m)) + ' allein' : esc(mName(m))} · ${n} ${n === 1 ? 'Dart' : 'Darts'}${m.done ? '' : ' · nicht beendet'}</span></span><span class="hx"><span class="n">${v}</span>${u ? `<span class="hu">${u}</span>` : ''}</span></button>`;
+}
+function balance() {
+  if (H.k !== 'duel' || !H.p) return '';
+  const me = who({ id: H.p }), l = mList().filter(m => m.done && !solo(m) && has(m, H.p));
+  if (H.q) { const o = who({ id: H.q }), d = duels(H.p, H.q); return `<section class="hb2"><div class="hv"><span class="hs">${av(me)}<b>${esc(me.name)}</b></span><span class="hx"><span class="n">${d.a} : ${d.b}</span><span class="hu">Siege</span></span><span class="hs">${av(o)}<b>${esc(o.name)}</b></span></div><button class="ghost" data-hq="">Alle Gegner von ${esc(me.name)}</button></section>`; }
+  if (!l.length) return '';
+  const won = l.filter(m => m.pl[m.w]?.id === H.p).length, op = pList().filter(p => p.id !== H.p).map(p => ({ p, d: duels(H.p, p.id) })).filter(q => q.d.n).sort((a, b) => b.d.n - a.d.n);
+  return `<section><h2>Bilanz von ${esc(me.name)}</h2><p class="mut">${won} von ${l.length} ${l.length === 1 ? 'Spiel' : 'Spielen'} gewonnen.${op.length ? ' Tippe auf einen Gegner, um nur eure Duelle zu sehen.' : ''}</p>${op.map(({ p, d }) => `<button class="tc" data-hq="${p.id}">${av(p)}<span class="gr"><b>gegen ${esc(p.name)}</b><span class="mut sm">${d.n} ${d.n === 1 ? 'Duell' : 'Duelle'}</span></span><span class="n">${d.a} : ${d.b}</span></button>`).join('')}</section>`;
+}
 function hist() {
-  const l = mList().filter(m => hf === 'all' || m.mode === hf), ms = [...new Set(mList().map(m => m.mode))];
-  return `<h1>Verlauf</h1>${ms.length > 1 ? `<div class="chips sc" style="margin-top:14px"><button data-hf="all" aria-pressed="${hf === 'all'}">Alle</button>${ms.map(k => `<button data-hf="${k}" aria-pressed="${hf === k}">${M[k].n}</button>`).join('')}</div>` : ''}
-  <div class="hist" style="margin-top:12px">${l.slice(0, 150).map(m => { const w = m.done && m.w >= 0 ? who(m.pl[m.w]) : null, S = m.mode === 'x01' || m.mode === 'free' ? stateOf(m.id) : null; return `<button data-res="${m.id}">${icon(m.mode)}<span class="gr"><b style="font-weight:600">${m.pl.map(p => esc(who(p).name)).join(' – ')}</b><br><span class="mut sm">${esc(mName(m))} · ${dt(m.t0)}${S ? ' · Ø ' + m.pl.map((_, i) => f1(E.liveAvg(S, i))).join(' / ') : ''}</span></span><span class="sm" style="text-align:right">${m.done ? m.mode === 'free' ? stateOf(m.id).darts.length + ' Darts' : w ? 'Sieg<br>' + esc(w.name) : 'Remis' : 'offen'}</span></button>`; }).join('') || '<p class="mut">Noch kein Spiel gespielt. Starte eins unter „Spielen“.</p>'}</div>`;
+  if (H.p && !DB.players[H.p]) H.p = H.q = ''; if (H.q && !DB.players[H.q]) H.q = '';
+  const all = mList().filter(m => m.d), t = H.k === 'train', l = all.filter(m => solo(m) === t && (!H.p || has(m, H.p)) && (!H.q || (has(m, H.q) && m.pl.length === 2))), days = [];
+  for (const m of l.slice(0, H.n)) { const d = dayName(m.t0); if (days.at(-1)?.d !== d) days.push({ d, l: [] }); days.at(-1).l.push(m); }
+  const nm = H.p ? esc(who({ id: H.p }).name) : '', none = t ? `${nm || 'Hier'} hat noch nicht trainiert.` : `${nm} hat noch gegen niemanden gespielt.`;
+  return `<h1>Verlauf</h1><p class="mut" style="margin:6px 0 16px">${t ? 'Wer hat wann trainiert?' : 'Wer hat wann gegen wen gespielt?'} Tippe auf einen Eintrag für alle Details.</p>
+  <div class="seg3 two">${[['duel', 'Spiele', 0], ['train', 'Training', 1]].map(([k, n, s]) => `<button data-hk="${k}" aria-pressed="${H.k === k}">${n} (${all.filter(m => solo(m) === !!s).length})</button>`).join('')}</div>
+  <div class="chips sc hp" style="margin-top:12px"><button data-hp="" aria-pressed="${!H.p}">Alle</button>${pList().map(p => `<button data-hp="${p.id}" class="row" aria-pressed="${H.p === p.id}">${av(p)}${esc(p.name)}</button>`).join('')}</div>
+  ${balance()}
+  ${days.map(q => `<section class="hd"><h2>${q.d}</h2><div class="${t ? '' : 'gcs'}">${q.l.map(t ? trainCard : gameCard).join('')}</div></section>`).join('') || `<section><p>${H.p ? none : t ? 'Noch hat niemand trainiert.' : 'Noch hat niemand gegeneinander gespielt.'}</p><button class="red" style="margin-top:14px" data-mode="${t ? 'free' : 'x01'}">${t ? 'Training starten' : 'Spiel starten'}</button></section>`}
+  ${l.length > H.n ? `<button class="ghost" style="width:100%;margin-top:20px" data-hn>Ältere anzeigen (${l.length - H.n})</button>` : ''}`;
 }
 
 /* ================= Analyse ================= */
@@ -701,7 +741,7 @@ const ACT = {
   undoend: id => { openGame(id); undo(); }, mana: id => { const c = DB.matches[id]; A = { ...A, p: (DB.players[c.pl[resP]?.id] ? c.pl[resP] : c.pl.find(p => DB.players[p.id])).id, scope: 'm:' + id, leg: 'all', di: 'all' }; go('ana'); },
   resp: i => { resP = +i; render(); }, delm: id => ask('Spiel löschen?', 'Alle Würfe daraus verschwinden auch aus der Analyse.', 'Löschen', () => { put('matches', id, null); go('hist'); }),
   gr: k => { A.gr = k; $('#trsec').outerHTML = trendSec(); drawTrend(); },
-  hf: k => { hf = k; render(); }, ap: k => { A.p = k; render(); }, sc: k => { A.scope = k; A.leg = 'all'; render(); }, av: k => { A.v = k; document.querySelectorAll('[data-av]').forEach(b => b.setAttribute('aria-pressed', b.dataset.av === k)); anaDraw(); }, di: k => { A.di = k; render(); }, ex: () => { A.ex = !A.ex; render(); },
+  hk: k => { H.k = k; H.n = 30; H.q = ''; render(); }, hp: k => { H.p = k; H.q = ''; H.n = 30; render(); }, hq: k => { H.q = k; H.n = 30; render(); scrollTo(0, 0); }, hn: () => { H.n += 30; render(); }, ap: k => { A.p = k; render(); }, sc: k => { A.scope = k; A.leg = 'all'; render(); }, av: k => { A.v = k; document.querySelectorAll('[data-av]').forEach(b => b.setAttribute('aria-pressed', b.dataset.av === k)); anaDraw(); }, di: k => { A.di = k; render(); }, ex: () => { A.ex = !A.ex; render(); },
   close: () => dlg.close(), ph: () => $('#phf').click(), phx: () => { keep(); delete ed.photo; drawEd(); }, fig: k => { keep(); ed.av = k; delete ed.photo; drawEd(); }, col: k => { keep(); ed.col = k; drawEd(); },
   esave: () => { keep(); ed.name = ed.name.trim(); if (!ed.name) { note('Bitte gib einen Namen ein.'); return $('#en').focus(); } const nw = ed.neu; delete ed.neu; put('players', ed.id, ed); dlg.close(); if (nw && view === 'setup') su.pl.push({ id: ed.id }); render(); },
   edel: () => { const id = ed.id; ask('Spieler löschen?', 'Die gespielten Spiele bleiben im Verlauf, die Analyse des Spielers verschwindet.', 'Löschen', () => { put('players', id, null); if (su) su.pl = su.pl.filter(p => p.id !== id); render(); }); },
