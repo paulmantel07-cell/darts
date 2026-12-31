@@ -52,31 +52,58 @@ service cloud.firestore {
       );
     }
 
+    // Hat der Admin neue Anmeldungen gesperrt?
+    function dartsOpen() {
+      return dartsConf().get('open', true) == true;
+    }
+    // Name, Figur und Farbe müssen kurze Texte sein.
+    function dartsProfileOk(d) {
+      return d.name is string && d.name.size() > 0 && d.name.size() <= 18
+        && d.av is string && d.av.size() <= 20
+        && d.col is string && d.col.size() <= 20;
+    }
+    function dartsEntryOk(d) {
+      return d.keys().hasOnly(['v', 'u', 'by', 'fin'])
+        && d.u == request.time
+        && d.v is string && d.v.size() <= 300000
+        && d.by == dartsMe()
+        && d.fin is bool;
+    }
+
     // Wer der Admin ist. Lässt sich nur einmal anlegen.
     match /dartsConfig/main {
       allow read: if true;
       allow create: if signedIn() && !dartsPin()
         && request.resource.data.owner == request.auth.uid
         && request.resource.data.keys().hasOnly(['owner', 'admin']);
-      allow update, delete: if signedIn() && resource.data.owner == request.auth.uid;
+      allow update: if signedIn() && (
+        resource.data.owner == request.auth.uid
+        || (
+          dartsAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['open'])
+          && request.resource.data.open is bool
+        )
+      );
+      allow delete: if signedIn() && resource.data.owner == request.auth.uid;
     }
 
     // Nutzerliste für den Anmeldebildschirm: Name, Figur, Farbe.
     match /dartsRoster/{pid} {
       allow read: if true;
       allow create: if dartsAdmin() || (
-        dartsPin() && dartsMe() == pid
+        dartsPin() && dartsMe() == pid && dartsOpen()
+        // Gelöschte Nutzer können sich nicht selbst wieder eintragen
+        && !exists(/databases/$(database)/documents/dartsData/$('players_' + pid))
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.mail == request.auth.token.email
         && request.resource.data.keys().hasOnly(['name', 'av', 'col', 't', 'uid', 'mail'])
-        && request.resource.data.name is string
-        && request.resource.data.name.size() > 0
-        && request.resource.data.name.size() <= 18
+        && request.resource.data.t is number
+        && dartsProfileOk(request.resource.data)
       );
       allow update: if dartsAdmin()
         // Nutzer ohne PIN übernehmen
         || (
-          dartsPin() && dartsMe() == pid
+          dartsPin() && dartsMe() == pid && dartsOpen()
           && resource.data.get('uid', '') == ''
           && request.resource.data.uid == request.auth.uid
           && request.resource.data.mail == request.auth.token.email
@@ -86,6 +113,7 @@ service cloud.firestore {
         || (
           dartsMember() && dartsMe() == pid
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'av', 'col'])
+          && dartsProfileOk(request.resource.data)
         );
       allow delete: if dartsAdmin();
     }
@@ -97,7 +125,9 @@ service cloud.firestore {
       allow create: if dartsPin() && request.auth.uid == uid
         && request.resource.data.pid == dartsMe()
         && request.resource.data.mail == request.auth.token.email
-        && request.resource.data.keys().hasOnly(['pid', 'mail', 't']);
+        && request.resource.data.keys().hasOnly(['pid', 'mail', 't'])
+        && request.resource.data.t is number
+        && exists(/databases/$(database)/documents/dartsRoster/$(dartsMe()));
       allow delete: if signedIn() && (request.auth.uid == uid || dartsAdmin());
     }
 
@@ -107,18 +137,14 @@ service cloud.firestore {
       allow create: if (dartsAdmin() && request.resource.data.u == request.time)
         || (
           dartsMember()
-          && request.resource.data.u == request.time
-          && request.resource.data.v is string
-          && request.resource.data.by == dartsMe()
-          && (id == 'players_' + dartsMe() || id.matches('matches_[a-z0-9]+'))
+          && dartsEntryOk(request.resource.data)
+          && (id == 'players_' + dartsMe() || id.matches('matches_[a-z0-9]{6,24}'))
         );
       allow update: if (dartsAdmin() && request.resource.data.u == request.time)
         || (
           dartsMember()
-          && request.resource.data.u == request.time
-          && request.resource.data.v is string
+          && dartsEntryOk(request.resource.data)
           && resource.data.v is string
-          && request.resource.data.by == dartsMe()
           && (
             id == 'players_' + dartsMe()
             || (
@@ -128,6 +154,17 @@ service cloud.firestore {
           )
         );
       allow delete: if dartsAdmin();
+    }
+
+    // Wer gerade online ist. Jeder meldet nur sich selbst, lesen darf nur der Admin.
+    match /dartsOnline/{pid} {
+      allow read, delete: if dartsAdmin();
+      allow create, update: if (dartsAdmin() || (dartsMember() && dartsMe() == pid))
+        && request.resource.data.keys().hasOnly(['on', 'v', 'm', 't'])
+        && request.resource.data.t == request.time
+        && request.resource.data.on is bool
+        && request.resource.data.v is string && request.resource.data.v.size() <= 10
+        && request.resource.data.m is string && request.resource.data.m.size() <= 24;
     }
   }
 }

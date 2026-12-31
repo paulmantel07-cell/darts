@@ -1,6 +1,8 @@
 <!DOCTYPE html>
 <html lang="de"><head><meta charset="utf-8">
 <title>Wurflinie Darts</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https://www.google.com; connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#0e3a2d">
 <link rel="manifest" href="manifest.webmanifest">
@@ -93,6 +95,7 @@ dialog{border:0;border-radius:14px;background:var(--bg);color:var(--cr);padding:
 label.sw{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--ln);min-height:52px}label.sw input{width:24px;height:24px;min-height:0;accent-color:var(--red);flex:none}label.sw select{width:auto}
 .pin{letter-spacing:.5em;font-size:24px;text-align:center}.lnk{background:none;display:block;margin:14px auto 0;color:var(--mut);text-decoration:underline;font-weight:400}.ask{border-left:4px solid var(--red);padding-left:14px}
 .go:disabled{opacity:1;background:#26443a;color:var(--mut)}
+.ar{display:flex;gap:12px;align-items:center;padding:12px 0;border-bottom:1px solid var(--ln)}.ar .gr>*{display:block}.ar .gr>.row{display:flex}
 </style></head><body>
 <div id="app" style="height:100%"><main><h1>Wurflinie</h1><p class="mut">Deine Daten werden geladen …</p></main></div>
 <dialog id="dlg"></dialog>
