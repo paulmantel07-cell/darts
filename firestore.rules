@@ -89,6 +89,11 @@ service cloud.firestore {
         && d.fin is bool;
     }
 
+    // Bestätigung eines Spiels: votes_spielId-spielerId. Jeder stimmt nur für sich selbst ab.
+    function dartsOwnVote(id) {
+      return id.matches('votes_[a-z0-9]{6,24}-[a-z0-9]{6,24}') && id.split('-')[1] == dartsMe();
+    }
+
     // Wer der Admin ist. Lässt sich nur einmal anlegen.
     match /dartsConfig/main {
       allow read: if true;
@@ -188,6 +193,19 @@ service cloud.firestore {
       allow read, write: if dartsAdmin();
     }
 
+    // Admin-Protokoll. Einträge kann niemand ändern oder löschen, auch der Admin nicht.
+    match /dartsLog/{id} {
+      allow read: if dartsAdmin();
+      allow create: if dartsAdmin()
+        && request.resource.data.keys().hasOnly(['uid', 'own', 'dev', 'a', 'x', 't'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.t == request.time
+        && request.resource.data.own is bool
+        && request.resource.data.dev is string && request.resource.data.dev.size() <= 80
+        && request.resource.data.a is string && request.resource.data.a.size() <= 60
+        && request.resource.data.x is string && request.resource.data.x.size() <= 200;
+    }
+
     // Geräte, die gerade als Admin angemeldet sind
     match /dartsAdmins/{sid} {
       allow read, delete: if dartsAdmin();
@@ -204,7 +222,12 @@ service cloud.firestore {
         || (
           dartsMember()
           && dartsEntryOk(request.resource.data)
-          && (id == 'players_' + dartsMe() || id.matches('matches_[a-z0-9]{6,24}'))
+          && (
+            id == 'players_' + dartsMe()
+            || id.matches('matches_[a-z0-9]{6,24}')
+            || id.matches('tours_[a-z0-9]{6,24}')
+            || dartsOwnVote(id)
+          )
         );
       allow update: if (dartsAdmin() && request.resource.data.u == request.time)
         || (
@@ -213,6 +236,7 @@ service cloud.firestore {
           && resource.data.v is string
           && (
             id == 'players_' + dartsMe()
+            || dartsOwnVote(id)
             || (
               resource.data.by == dartsMe()
               && (resource.data.fin == false || request.time < resource.data.u + duration.value(10, 'm'))
