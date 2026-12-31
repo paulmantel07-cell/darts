@@ -38,12 +38,24 @@ service cloud.firestore {
     function dartsMe() {
       return request.auth.token.email.split('-')[0];
     }
-    function dartsMember() {
-      return dartsPin()
-        && get(/databases/$(database)/documents/dartsRoster/$(dartsMe())).data.uid == request.auth.uid;
-    }
     function dartsConf() {
       return get(/databases/$(database)/documents/dartsConfig/main).data;
+    }
+    function dartsLocked() {
+      return dartsConf().get('lock', false) == true;
+    }
+    // Notfall-Sperre: Beim Admin gilt nur noch die eine Anmeldung, die den Notfall ausgelöst hat.
+    // Alle anderen Nutzer müssen schon vor der Sperre angemeldet gewesen sein.
+    function dartsSessionOk() {
+      return !dartsLocked()
+        || request.auth.token.auth_time == dartsConf().keep
+        || (dartsMe() != dartsConf().admin
+          && request.auth.token.auth_time * 1000 <= dartsConf().lockT.toMillis());
+    }
+    function dartsMember() {
+      return dartsPin()
+        && get(/databases/$(database)/documents/dartsRoster/$(dartsMe())).data.uid == request.auth.uid
+        && dartsSessionOk();
     }
     function dartsAdmin() {
       return signedIn() && (
@@ -54,7 +66,14 @@ service cloud.firestore {
 
     // Hat der Admin neue Anmeldungen gesperrt?
     function dartsOpen() {
-      return dartsConf().get('open', true) == true;
+      return dartsConf().get('open', true) == true && !dartsLocked();
+    }
+    // Hat diese Person den richtigen Code vom Admin eingegeben? 5 Versuche, 30 Minuten gültig.
+    function dartsCodeOk(pid) {
+      let j = get(/databases/$(database)/documents/dartsJoin/$(request.auth.uid)).data;
+      let c = get(/databases/$(database)/documents/dartsCodes/$(request.auth.uid)).data;
+      return j.pid == pid && j.n >= 1 && j.n <= 5 && j.guess == c.code
+        && request.time < c.t + duration.value(30, 'm');
     }
     // Name, Figur und Farbe müssen kurze Texte sein.
     function dartsProfileOk(d) {
@@ -80,8 +99,11 @@ service cloud.firestore {
         resource.data.owner == request.auth.uid
         || (
           dartsAdmin()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['open'])
-          && request.resource.data.open is bool
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['open', 'lock', 'lockT', 'keep'])
+          && request.resource.data.get('open', true) is bool
+          && request.resource.data.get('lock', false) is bool
+          && request.resource.data.get('keep', 0) is int
+          && request.resource.data.get('lockT', request.time) is timestamp
         )
       );
       allow delete: if signedIn() && resource.data.owner == request.auth.uid;
@@ -91,7 +113,7 @@ service cloud.firestore {
     match /dartsRoster/{pid} {
       allow read: if true;
       allow create: if dartsAdmin() || (
-        dartsPin() && dartsMe() == pid && dartsOpen()
+        dartsPin() && dartsMe() == pid && dartsOpen() && dartsCodeOk(pid)
         // Gelöschte Nutzer können sich nicht selbst wieder eintragen
         && !exists(/databases/$(database)/documents/dartsData/$('players_' + pid))
         && request.resource.data.uid == request.auth.uid
@@ -104,6 +126,7 @@ service cloud.firestore {
         // Nutzer ohne PIN übernehmen
         || (
           dartsPin() && dartsMe() == pid && dartsOpen()
+          && dartsCodeOk(pid)
           && resource.data.get('uid', '') == ''
           && request.resource.data.uid == request.auth.uid
           && request.resource.data.mail == request.auth.token.email
@@ -122,13 +145,56 @@ service cloud.firestore {
     match /dartsResets/{uid} {
       allow get: if signedIn() && (request.auth.uid == uid || dartsAdmin());
       allow list: if dartsAdmin();
-      allow create: if dartsPin() && request.auth.uid == uid
+      allow create: if dartsPin() && request.auth.uid == uid && !dartsLocked()
         && request.resource.data.pid == dartsMe()
         && request.resource.data.mail == request.auth.token.email
         && request.resource.data.keys().hasOnly(['pid', 'mail', 't'])
         && request.resource.data.t is number
         && exists(/databases/$(database)/documents/dartsRoster/$(dartsMe()));
       allow delete: if signedIn() && (request.auth.uid == uid || dartsAdmin());
+    }
+
+    // Anfragen für neue Anmeldungen. Jeder Versuch zählt n um 1 hoch, höchstens bis 5.
+    match /dartsJoin/{uid} {
+      allow get: if signedIn() && (request.auth.uid == uid || dartsAdmin());
+      allow list: if dartsAdmin();
+      allow create: if dartsPin() && request.auth.uid == uid && dartsOpen()
+        && !exists(/databases/$(database)/documents/dartsCodes/$(uid))
+        && request.resource.data.keys().hasOnly(['pid', 'name', 'mail', 'n', 'guess', 'ready', 't'])
+        && request.resource.data.pid == dartsMe()
+        && request.resource.data.mail == request.auth.token.email
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 18
+        && request.resource.data.n == 0
+        && request.resource.data.guess == ''
+        && request.resource.data.ready == false
+        && request.resource.data.t == request.time;
+      allow update: if dartsAdmin() || (
+        dartsPin() && request.auth.uid == uid
+        && resource.data.ready == true
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['n', 'guess'])
+        && request.resource.data.n == resource.data.n + 1
+        && request.resource.data.n <= 5
+        && request.resource.data.guess is string
+        && request.resource.data.guess.size() == 6
+      );
+      allow delete: if dartsAdmin()
+        || (signedIn() && request.auth.uid == uid && resource.data.ready == false);
+    }
+
+    // Die Codes selbst. Lesen und schreiben darf sie nur der Admin.
+    match /dartsCodes/{uid} {
+      allow read, write: if dartsAdmin();
+    }
+
+    // Geräte, die gerade als Admin angemeldet sind
+    match /dartsAdmins/{sid} {
+      allow read, delete: if dartsAdmin();
+      allow create, update: if dartsAdmin()
+        && request.resource.data.keys().hasOnly(['uid', 'dev', 'since', 'mail', 't'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.t == request.time;
     }
 
     // Spiele und Profile. Löschen heißt: v wird null, das darf nur der Admin.
