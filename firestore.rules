@@ -1,0 +1,133 @@
+rules_version = '2';
+// Gilt für BEIDE Apps: Vorratsmaster und Wurflinie Darts. Immer den ganzen Text ersetzen.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===== Vorratsmaster (unverändert) =====
+    function signedIn() {
+      return request.auth != null;
+    }
+    function isMember(hid) {
+      return signedIn()
+        && request.auth.uid in get(/databases/$(database)/documents/households/$(hid)).data.members;
+    }
+    match /users/{userId}/{document=**} {
+      allow read, write: if signedIn() && request.auth.uid == userId;
+    }
+    match /households/{hid} {
+      allow read: if signedIn() && request.auth.uid in resource.data.members;
+      allow create: if signedIn() && request.resource.data.members == [request.auth.uid];
+      allow update: if signedIn() && (
+        request.auth.uid in resource.data.members
+        || (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members', 'emails'])
+          && request.resource.data.members == resource.data.members.concat([request.auth.uid])
+        )
+      );
+      allow delete: if false;
+      match /{document=**} {
+        allow read, write: if isMember(hid);
+      }
+    }
+
+    // ===== Wurflinie Darts =====
+    // PIN-Konten heißen spielerId-zufall@wurflinie.example.com
+    function dartsPin() {
+      return signedIn() && request.auth.token.email.matches('[a-z0-9]+-[a-z0-9]+@wurflinie[.]example[.]com');
+    }
+    function dartsMe() {
+      return request.auth.token.email.split('-')[0];
+    }
+    function dartsMember() {
+      return dartsPin()
+        && get(/databases/$(database)/documents/dartsRoster/$(dartsMe())).data.uid == request.auth.uid;
+    }
+    function dartsConf() {
+      return get(/databases/$(database)/documents/dartsConfig/main).data;
+    }
+    function dartsAdmin() {
+      return signedIn() && (
+        dartsConf().owner == request.auth.uid
+        || (dartsMember() && dartsConf().admin == dartsMe())
+      );
+    }
+
+    // Wer der Admin ist. Lässt sich nur einmal anlegen.
+    match /dartsConfig/main {
+      allow read: if true;
+      allow create: if signedIn() && !dartsPin()
+        && request.resource.data.owner == request.auth.uid
+        && request.resource.data.keys().hasOnly(['owner', 'admin']);
+      allow update, delete: if signedIn() && resource.data.owner == request.auth.uid;
+    }
+
+    // Nutzerliste für den Anmeldebildschirm: Name, Figur, Farbe.
+    match /dartsRoster/{pid} {
+      allow read: if true;
+      allow create: if dartsAdmin() || (
+        dartsPin() && dartsMe() == pid
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.mail == request.auth.token.email
+        && request.resource.data.keys().hasOnly(['name', 'av', 'col', 't', 'uid', 'mail'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 18
+      );
+      allow update: if dartsAdmin()
+        // Nutzer ohne PIN übernehmen
+        || (
+          dartsPin() && dartsMe() == pid
+          && resource.data.get('uid', '') == ''
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.mail == request.auth.token.email
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uid', 'mail'])
+        )
+        // Eigenes Profil ändern
+        || (
+          dartsMember() && dartsMe() == pid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'av', 'col'])
+        );
+      allow delete: if dartsAdmin();
+    }
+
+    // Anfragen für eine neue PIN. Nur der Admin kann sie freigeben.
+    match /dartsResets/{uid} {
+      allow get: if signedIn() && (request.auth.uid == uid || dartsAdmin());
+      allow list: if dartsAdmin();
+      allow create: if dartsPin() && request.auth.uid == uid
+        && request.resource.data.pid == dartsMe()
+        && request.resource.data.mail == request.auth.token.email
+        && request.resource.data.keys().hasOnly(['pid', 'mail', 't']);
+      allow delete: if signedIn() && (request.auth.uid == uid || dartsAdmin());
+    }
+
+    // Spiele und Profile. Löschen heißt: v wird null, das darf nur der Admin.
+    match /dartsData/{id} {
+      allow read: if dartsMember() || dartsAdmin();
+      allow create: if (dartsAdmin() && request.resource.data.u == request.time)
+        || (
+          dartsMember()
+          && request.resource.data.u == request.time
+          && request.resource.data.v is string
+          && request.resource.data.by == dartsMe()
+          && (id == 'players_' + dartsMe() || id.matches('matches_[a-z0-9]+'))
+        );
+      allow update: if (dartsAdmin() && request.resource.data.u == request.time)
+        || (
+          dartsMember()
+          && request.resource.data.u == request.time
+          && request.resource.data.v is string
+          && resource.data.v is string
+          && request.resource.data.by == dartsMe()
+          && (
+            id == 'players_' + dartsMe()
+            || (
+              resource.data.by == dartsMe()
+              && (resource.data.fin == false || request.time < resource.data.u + duration.value(10, 'm'))
+            )
+          )
+        );
+      allow delete: if dartsAdmin();
+    }
+  }
+}
