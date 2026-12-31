@@ -1,5 +1,5 @@
 // Mit Internet immer die neueste Version, ohne Internet die zuletzt geladene.
-const C = 'wurflinie-6';
+const C = 'wurflinie-7';
 const F = ['./', 'index.html', 'engine.js', 'app.js', 'fb.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'barlow-400.woff2', 'barlow-500.woff2', 'barlow-600.woff2', 'barlow-condensed-600.woff2', 'barlow-condensed-700.woff2'];
 self.addEventListener('install', e => e.waitUntil(caches.open(C).then(c => c.addAll(F.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x.startsWith('wurflinie-') && x !== C).map(x => caches.delete(x)))).then(() => self.clients.claim())));
