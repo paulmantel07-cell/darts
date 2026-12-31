@@ -27,6 +27,8 @@ export function start(cfg) {
     lock: async () => { const keep = +(await auth.currentUser.getIdTokenResult(true)).claims.auth_time; await updateDoc(D('dartsConfig', 'main'), { lock: true, lockT: serverTimestamp(), keep }); return keep; },
     hello: (sid, o) => setDoc(D('dartsAdmins', sid), { ...o, t: serverTimestamp() }),
     admins: (cb, err) => onSnapshot(query(collection(fs, 'dartsAdmins'), orderBy('t', 'desc'), limit(20)), s => cb(s.docs.map(d => ({ ...d.data(), id: d.id, t: d.data({ serverTimestamps: 'estimate' }).t?.toMillis?.() || 0 }))), err),
+    log: (id, o) => setDoc(D('dartsLog', id), { ...o, t: serverTimestamp() }),
+    logs: (n, cb, err) => onSnapshot(query(collection(fs, 'dartsLog'), orderBy('t', 'desc'), limit(n)), s => cb(s.docs.map(d => ({ ...d.data(), id: d.id, t: d.data({ serverTimestamps: 'estimate' }).t?.toMillis?.() || 0 }))), err),
     beat: (pid, o) => setDoc(D('dartsOnline', pid), { ...o, t: serverTimestamp() }),
     online: (cb, err) => onSnapshot(collection(fs, 'dartsOnline'), s => cb(s.docs.map(d => ({ ...d.data(), id: d.id, t: d.data({ serverTimestamps: 'estimate' }).t?.toMillis?.() || 0 }))), err),
     set: (c, id, o) => setDoc(D(c, id), o, { merge: true }), update: (c, id, o) => updateDoc(D(c, id), o), del: (c, id) => deleteDoc(D(c, id)),
@@ -37,6 +39,6 @@ export function start(cfg) {
     all: (c, cb, err) => onSnapshot(collection(fs, c), s => cb(s.docs.map(d => ({ ...d.data(), id: d.id })), s.metadata.fromCache), err),
     old: uid => getDocsFromServer(collection(fs, 'users', uid, 'darts')).then(s => s.docs.map(d => ({ id: d.id, v: d.data().v }))),
     listen: (since, cb, err) => onSnapshot(query(collection(fs, 'dartsData'), where('u', '>', Timestamp.fromMillis(since)), orderBy('u')),
-      s => cb(s.docs.map(d => ({ id: d.id, v: d.data().v, u: d.data().u?.toMillis() || 0, pending: d.metadata.hasPendingWrites })), s.metadata.fromCache), err)
+      s => cb(s.docs.map(d => ({ id: d.id, v: d.data().v, u: d.data().u?.toMillis() || 0, by: d.data().by, pending: d.metadata.hasPendingWrites })), s.metadata.fromCache), err)
   };
 }

@@ -6,9 +6,10 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const L = E.label;
 
 /* ================= Speicher: sofort im Browser, mit Konto zusätzlich online ================= */
-const DB = { players: {}, matches: {} };
+const DB = { players: {}, matches: {}, votes: {}, tours: {} }, KINDS = Object.keys(DB);
+const wipe = () => { for (const k of KINDS) DB[k] = {}; };
 let cfgS = { caller: true, lang: 'en', sound: true, wide: true, input: 'board', last: {} }, full = false;
-try { const c = JSON.parse(localStorage.getItem('wl1') || '{}'); Object.assign(DB.players, c.players); Object.assign(DB.matches, c.matches); Object.assign(cfgS, JSON.parse(localStorage.getItem('wl1s') || '{}')); } catch {}
+try { const c = JSON.parse(localStorage.getItem('wl1') || '{}'); for (const k of KINDS) Object.assign(DB[k], c[k]); Object.assign(cfgS, JSON.parse(localStorage.getItem('wl1s') || '{}')); } catch {}
 const local = () => { try { localStorage.setItem('wl1', JSON.stringify(DB)); full = false; } catch { full = true; note('Speicher voll: Das konnte nicht gespeichert werden.'); } };
 const saveS = () => { try { localStorage.setItem('wl1s', JSON.stringify(cfgS)); } catch {} };
 function put(kind, id, val) {
@@ -25,6 +26,8 @@ function put(kind, id, val) {
 const CFG = { apiKey: 'AIzaSyD1VGUBvS3QiCmi8G-uXzCM6vtAXhfibAM', authDomain: 'vorratsmasteclaude.firebaseapp.com', projectId: 'vorratsmasteclaude', storageBucket: 'vorratsmasteclaude.firebasestorage.app', messagingSenderId: '212471932839', appId: '1:212471932839:web:4240770aa0bae180c03882' };
 let C = { pid: null, adm: false, last: 0, q: {}, g: 0 }, fb = null, user, conf, roster = null, resets = [], unsub = null, unres = null, net = 'warten', cerr = '', busy = false, ft = 0, flushing = false, known = new Map(), setupU = null;
 try { C = { ...C, ...JSON.parse(localStorage.getItem('wl1g') || '{}') }; } catch {}
+// Einmal alles neu laden, um zu wissen, welche Spiele schon vor der Bestätigungspflicht auf dem Server lagen
+if (C.v !== 2) { C.v = 2; C.last = 0; C.old = Object.fromEntries(Object.values(DB.matches).filter(m => m.t0 < Date.UTC(2026, 11, 31, 23)).map(m => [m.id, 1])); }
 const saveC = () => { try { localStorage.setItem('wl1g', JSON.stringify(C)); } catch {} };
 const Q = () => C.q[C.pid] ||= {}, mark = k => { Q()[k] = Date.now() + Math.random(); }, waiting = k => Object.values(C.q).some(q => q[k]);
 const later = ms => { clearTimeout(ft); ft = setTimeout(flush, ms); };
@@ -38,7 +41,10 @@ const adminName = () => roster?.[conf?.admin]?.name || 'dem Admin';
 /* Fremde Daten prüfen: Außer in Namen (werden immer maskiert) sind keine HTML-Zeichen erlaubt. */
 const safe = (v, k) => typeof v === 'string' ? k === 'name' || !/[<>"'&`]/.test(v) : !v || typeof v !== 'object' || Object.entries(v).every(([a, b]) => !/[<>"'&`]/.test(a) && safe(b, a));
 const num = (x, a, b) => Number.isFinite(x) && x >= a && x <= b;
+const plOk = l => Array.isArray(l) && l.every(p => p && typeof p.id === 'string' && p.id.length < 40 && typeof p.name === 'string' && p.name.length <= 40), oOk = o => o && typeof o === 'object' && Object.values(o).every(x => typeof x !== 'number' || num(x, 0, 9999));
 function check(kind, id, v) {
+  if (kind === 'votes') return /^[a-z0-9]{6,24}-[a-z0-9]{6,24}$/.test(id) && v?.id === id && safe(v) && v.m + '-' + v.p === id && typeof v.ok === 'boolean' && typeof v.h === 'string' && v.h.length < 40;
+  if (kind === 'tours') return okId.test(id) && v?.id === id && safe(v) && typeof v.name === 'string' && v.name.length <= 40 && ['ko', 'rr'].includes(v.kind) && TMODES.includes(v.mode) && oOk(v.o) && plOk(v.pl) && num(v.pl.length, 3, 16) && v.pl.every(p => okId.test(p.id)) && new Set(v.pl.map(p => p.id)).size === v.pl.length && num(v.t0, 0, 1e14) && (!v.wo || typeof v.wo === 'object');
   if (!okId.test(id) || v?.id !== id || !safe(v)) return false;
   if (kind === 'players') return typeof v.name === 'string' && v.name.length <= 40 && num(v.t ?? 0, 0, 1e14) && (!v.photo || /^data:image\/[a-z]+;base64,/.test(v.photo));
   if (!Object.hasOwn(M, v.mode) || !Array.isArray(v.pl) || !num(v.pl.length, 1, 16) || typeof v.d !== 'string' || !num(v.t0, 0, 1e14) || !num(v.t1, 0, 1e14)) return false;
@@ -84,7 +90,8 @@ function verify() {
   }
   if (C.pid) {
     const own = user && conf && user.uid === conf.owner, out = kicked(), ok = user && !out && (own || roster[C.pid]?.uid === user.uid);
-    if (!ok) { if (user && !Object.values(C.q).some(q => Object.keys(q).length)) { DB.players = {}; DB.matches = {}; C.last = 0; local(); } leaveUser(); note(out ? 'Der Admin hat alle Anmeldungen vorübergehend gesperrt.' : user ? 'Deine Anmeldung gilt nicht mehr. Bitte melde dich neu an.' : 'Bitte melde dich an.'); if (user) fb.logout().catch(() => {}); return; }
+    if (!ok) { if (user && !Object.values(C.q).some(q => Object.keys(q).length)) { wipe(); C.last = 0; local(); } leaveUser(); note(out ? 'Der Admin hat alle Anmeldungen vorübergehend gesperrt.' : user ? 'Deine Anmeldung gilt nicht mehr. Bitte melde dich neu an.' : 'Bitte melde dich an.'); if (user) fb.logout().catch(() => {}); return; }
+    if (conf?.admin && C.ap !== conf.admin) { C.ap = conf.admin; saveC(); }
     const a = !!(own || conf?.admin === C.pid); if (a !== C.adm) { C.adm = a; saveC(); }
     if (!unsub) { listen(); beat(true); }
     if (C.adm) { watchJoins(); tidyJoins(); watchAdmins(); }
@@ -97,7 +104,7 @@ function leaveUser() { stop(); clearTimeout(bt); C.pid = null; C.adm = false; sa
 function enter(pid) {
   stop(); C.pid = pid; C.adm = !!conf && (conf.admin === pid || user?.uid === conf.owner);
   if (!C.g) { // Spiele aus der Zeit vor der gemeinsamen Datenbank
-    if (C.adm) C.neu = 1; else if (pList().length) { try { localStorage.setItem('wl1alt', localStorage.getItem('wl1')); } catch {} DB.players = {}; DB.matches = {}; local(); }
+    if (C.adm) C.neu = 1; else if (pList().length) { try { localStorage.setItem('wl1alt', localStorage.getItem('wl1')); } catch {} wipe(); local(); }
     C.g = 1; C.last = 0;
   }
   A.p = pid; su = null; saveC(); if (dlg.open) dlg.close(); view = 'home'; verify(); render();
@@ -111,17 +118,19 @@ function take(docs, cached) {
   let ch = false; const seen = new Set();
   for (const d of docs) {
     if (d.pending || known.get(d.id) === d.u) continue;
-    const i = d.id.indexOf('_'), kind = d.id.slice(0, i), id = d.id.slice(i + 1), k = kind + '/' + id; if (kind !== 'players' && kind !== 'matches') continue;
+    const i = d.id.indexOf('_'), kind = d.id.slice(0, i), id = d.id.slice(i + 1), k = kind + '/' + id; if (!KINDS.includes(kind)) continue;
     let v; try { v = d.v ? JSON.parse(d.v) : null; } catch { continue; }
     if (v && kind === 'matches' && v.d === '') v = null;
     if (v && !check(kind, id, v)) continue;
+    if (v && d.by && (kind === 'matches' || kind === 'tours')) v.by = d.by; // zählt, was Firebase geprüft hat
+    if (kind === 'matches') { if (v && d.u < CUT) (C.old ||= {})[id] = 1; else if (C.old) delete C.old[id]; }
     const mine = DB[kind][id];
     if (C.neu) { seen.add(k); if (mine && (!v || (kind === 'matches' && mine.d.length > v.d.length))) { mark(k); continue; } }
     else if (waiting(k)) { known.set(d.id, 0); continue; }
     known.set(d.id, d.u); C.last = Math.max(C.last, d.u);
     if (v ? !same(v, mine) : mine) { if (v) DB[kind][id] = v; else delete DB[kind][id]; ch = true; }
   }
-  if (C.neu) { for (const kind of ['players', 'matches']) for (const id of Object.keys(DB[kind])) if (!seen.has(kind + '/' + id)) { if (kind === 'matches' && !DB.matches[id].by) DB.matches[id].by = C.pid; mark(kind + '/' + id); } delete C.neu; ch = true; }
+  if (C.neu) { for (const kind of KINDS) for (const id of Object.keys(DB[kind])) if (!seen.has(kind + '/' + id)) { if (kind === 'matches' && !DB.matches[id].by) DB.matches[id].by = C.pid; mark(kind + '/' + id); } delete C.neu; ch = true; }
   net = 'ok'; if (ch) local(); saveC(); if (Object.keys(Q()).length) later(300);
   if (ch && view === 'game') { const m = DB.matches[G.id]; if (m && m.d !== G.c.d && !G.S.visit.length) openGame(G.id); }
   if (ch) redraw(); else showStatus();
@@ -135,6 +144,7 @@ async function send(kind, id) {
     if (known.has(key)) return fb.write(key, { v: JSON.stringify({ id, d: '' }), by: C.pid, fin: true });
     return;
   }
+  if (kind === 'votes' || kind === 'tours') return fb.write(key, v ? { v: JSON.stringify(v), by: kind === 'votes' ? v.p : v.by, fin: false } : { v: null, by: C.pid, fin: true });
   if (!v) { await fb.write(key, { v: null, by: id, fin: true }); fb.del('dartsOnline', id).catch(() => {}); return fb.del('dartsRoster', id); }
   await fb.write(key, { v: JSON.stringify(v), by: id, fin: false });
   const r = { name: v.name, av: v.av || 'fuchs', col: v.col }; return C.adm ? fb.set('dartsRoster', id, { ...r, t: v.t || 0 }) : fb.update('dartsRoster', id, r);
@@ -166,7 +176,8 @@ const kicked = () => locked() && !isOwner() && !!user?.at && user.at !== conf.ke
 const device = () => { const a = navigator.userAgent; return (/iPhone/.test(a) ? 'iPhone' : /iPad/.test(a) ? 'iPad' : /Android/.test(a) ? /Mobile/.test(a) ? 'Android-Handy' : 'Android-Tablet' : /Windows/.test(a) ? 'Windows-PC' : /Mac OS/.test(a) ? 'Mac' : /Linux/.test(a) ? 'Linux-PC' : 'Unbekanntes Gerät') + (/Edg\//.test(a) ? ', Edge' : /Firefox\//.test(a) ? ', Firefox' : /SamsungBrowser/.test(a) ? ', Samsung Internet' : /Chrome\//.test(a) ? ', Chrome' : /Safari\//.test(a) ? ', Safari' : ''); };
 function hello() {
   if (!C.adm || !user || navigator.onLine === false) return;
-  if (!C.sid || C.sat !== user.at) { if (C.sid) fb.del('dartsAdmins', C.sid).catch(() => {}); C.sid = uid() + uid(); C.sat = user.at; C.since = Date.now(); saveC(); }
+  if (!C.sid || C.sat !== user.at) { if (C.sid) fb.del('dartsAdmins', C.sid).catch(() => {}); C.sid = uid() + uid(); C.sat = user.at; C.since = Date.now(); saveC(); logA('Admin angemeldet', DB.players[C.pid]?.name || ''); }
+  flushLog();
   fb.hello(C.sid, { uid: user.uid, dev: device(), since: C.since, mail: isOwner() }).catch(() => {});
 }
 function watchAdmins() { if (!una) { hello(); una = fb.admins(l => { admins = l.filter(a => typeof a.dev === 'string' && Number.isFinite(a.since)); redraw(); }, () => { una = null; }); } }
@@ -204,7 +215,7 @@ function newCode(id) {
 function tidyJoins() {
   if (!codes || !C.adm || !roster) return;
   for (const j of joins) {
-    if (inUse(roster[j.pid]) || Date.now() - j.t > 864e5) { if (!making.has(j.id)) { making.add(j.id); fb.unjoin(j.id).catch(() => {}).finally(() => making.delete(j.id)); } }
+    if (inUse(roster[j.pid]) || Date.now() - j.t > 864e5) { if (!making.has(j.id)) { making.add(j.id); if (roster[j.pid]?.uid === j.id) logA('Neuer Nutzer beigetreten', joinName(j), 'join' + j.id); fb.unjoin(j.id).catch(() => {}).finally(() => making.delete(j.id)); } }
     else if (!j.ready) newCode(j.id);
     else if (!codes[j.id]) setTimeout(() => { if (C.adm && codes && !codes[j.id] && joins.some(x => x.id === j.id && x.ready)) newCode(j.id); }, 4000);
   }
@@ -324,7 +335,9 @@ function gateSetup(box) {
 }
 const again = () => { if (!fb) return void cloud().catch(() => { cerr = 'fehler'; redraw(); }); if (cerr) watch(); if (C.pid) { verify(); flush(); } showStatus(); };
 addEventListener('online', again); addEventListener('offline', redraw);
-document.addEventListener('visibilitychange', () => { document.hidden ? flush() : again(); beat(true); });
+document.addEventListener('visibilitychange', () => { document.hidden ? flush() : again(); beat(true); awake(); });
+document.addEventListener('input', e => { if (e.target.id === 'tn' && su) su.name = e.target.value; });
+addEventListener('pointerdown', () => { if (view === 'game') awake(); });
 const cache = {};
 function stateOf(id) { const m = DB.matches[id], c = cache[id]; if (c && c.d === m.d) return c.S; const S = E.replay(m); cache[id] = { d: m.d, S }; return S; }
 const mList = () => Object.values(DB.matches).sort((a, b) => b.t0 - a.t0), pList = () => Object.values(DB.players).sort((a, b) => (b.id === C.pid) - (a.id === C.pid) || a.t - b.t);
@@ -416,12 +429,12 @@ const nav = () => `<nav>${(C.adm ? [...NAV, NAVA] : NAV).map(([k, n, i]) => `<bu
 function note(t) { $('#note')?.remove(); const d = document.createElement('div'); d.id = 'note'; d.setAttribute('role', 'status'); d.textContent = t; document.body.append(d); setTimeout(() => d.remove(), 3200); }
 function go(v) { view = v; render(); app.scrollIntoView(); scrollTo(0, 0); }
 function render() {
-  beatSoon(); watchOnline();
+  beatSoon(); watchOnline(); awake();
   if (view === 'game') return drawGame();
   if (!C.pid) return gate();
   if (view === 'adm' && !C.adm) view = 'home';
   if (!pList().length) { app.innerHTML = '<main><h1>Wurflinie</h1><p class="mut" role="status">Spieler und Spiele werden geladen …</p></main>'; return; }
-  app.innerHTML = `<main>${{ home, setup, ana, hist, pl: players, res: result, adm: admin }[view]()}</main>` + nav();
+  app.innerHTML = `<main>${{ home, setup, ana, hist, pl: players, res: result, adm: admin, tours, tnew: tourNew, tour }[view]()}</main>` + nav();
   if (view === 'ana') anaDraw(); if (view === 'res') resDraw();
 }
 const icon = m => { const t = M[m].ic; return `<svg viewBox="0 0 46 46" aria-hidden="true"><circle cx="23" cy="23" r="23" fill="${M[m].tr ? '#f4e8ca' : '#08271e'}"/><circle cx="23" cy="23" r="19.500" fill="none" stroke="${M[m].tr ? '#12814f' : '#d62b39'}" stroke-width="3"/><text x="23" y="23" dy=".36em" text-anchor="middle" font-family="Barlow Condensed,sans-serif" font-weight="700" font-size="${t.length > 3 ? 14 : 18}" fill="${M[m].tr ? '#0a1f18' : '#f4e8ca'}">${t}</text></svg>`; };
@@ -429,7 +442,8 @@ function home() {
   const op = mList().find(m => !m.done && m.by === C.pid && canEdit(m)), last = mList()[0];
   const dots = last ? stateOf(last.id).darts.slice(-40).map(d => dot(d, 0, '#ffd84a', 1)).join('') : '';
   const li = tr => Object.keys(M).filter(k => !!M[k].tr === tr).map(k => `<button data-mode="${k}">${icon(k)}<span><b>${M[k].n}</b><span class="mut sm">${M[k].t}</span></span></button>`).join('');
-  return `<div class="hero"><svg viewBox="${VB}" aria-hidden="true">${board()}${dots}</svg><h1>Game on</h1>${C.adm && (locked() || strange().length) ? `<button class="red" data-go="adm" style="margin-bottom:10px;position:relative;z-index:2">${locked() ? 'Notfall-Sperre ist aktiv' : 'Achtung: Weiterer Admin angemeldet'}</button>` : ''}${C.adm && openJoins().length ? `<button class="red" data-go="adm" style="margin-bottom:10px;position:relative;z-index:2">${openJoins().length === 1 ? 'Neue Anmeldung: Code ansehen' : openJoins().length + ' neue Anmeldungen'}</button>` : ''}${resets.length ? `<button class="red" data-go="pl" style="margin-bottom:10px;position:relative;z-index:2">${resets.length === 1 ? '1 PIN-Anfrage' : resets.length + ' PIN-Anfragen'} freigeben</button>` : ''}<div class="row wrap">${op ? `<button class="red" data-resume="${op.id}">Weiterspielen: ${esc(mName(op))}</button>` : ''}<button class="crm" data-mode="x01">Neues 501</button><button data-mode="free">Nur trainieren</button></div></div>
+  return `<div class="hero"><svg viewBox="${VB}" aria-hidden="true">${board()}${dots}</svg><h1>Game on</h1>${C.adm && (locked() || strange().length) ? `<button class="red" data-go="adm" style="margin-bottom:10px;position:relative;z-index:2">${locked() ? 'Notfall-Sperre ist aktiv' : 'Achtung: Weiterer Admin angemeldet'}</button>` : ''}${C.adm && openJoins().length ? `<button class="red" data-go="adm" style="margin-bottom:10px;position:relative;z-index:2">${openJoins().length === 1 ? 'Neue Anmeldung: Code ansehen' : openJoins().length + ' neue Anmeldungen'}</button>` : ''}${resets.length ? `<button class="red" data-go="pl" style="margin-bottom:10px;position:relative;z-index:2">${resets.length === 1 ? '1 PIN-Anfrage' : resets.length + ' PIN-Anfragen'} freigeben</button>` : ''}${toConfirm().length ? `<button class="red" data-hk="duel" data-goh style="margin-bottom:10px;position:relative;z-index:2">${toConfirm().length === 1 ? '1 Spiel bestätigen' : toConfirm().length + ' Spiele bestätigen'}</button>` : ''}<div class="row wrap">${op ? `<button class="red" data-resume="${op.id}">Weiterspielen: ${esc(mName(op))}</button>` : ''}<button class="crm" data-mode="x01">Neues 501</button><button data-mode="free">Nur trainieren</button></div></div>
+  ${tourHome()}
   <section><h2>Spiele</h2><div class="modes">${li(false)}</div></section><section><h2>Training</h2><div class="modes">${li(true)}</div></section>`;
 }
 
@@ -463,7 +477,7 @@ function newGame(c) {
 /* ================= Spielbildschirm ================= */
 let bt = 0;
 function openGame(id) {
-  clearTimeout(bt); const c = DB.matches[id]; G = { id, c, S: E.replay(c), mult: 1 }; view = 'game'; beatSoon(); watchOnline();
+  clearTimeout(bt); const c = DB.matches[id]; G = { id, c, S: E.replay(c), mult: 1 }; view = 'game'; beatSoon(); watchOnline(); awake();
   app.innerHTML = `<div id="game"><div class="top"><button data-leave aria-label="Spiel verlassen"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><b class="gr" id="ttl"></b><button data-call aria-label="Ansager"></button><button data-live>Statistik</button>${c.mode === 'free' ? '<button data-fin class="end">Fertig</button>' : ''}</div><div id="pan"></div><div id="vis"></div><div id="hint" aria-live="polite"></div><div id="inp"></div><div class="ft"><button class="ghost" data-miss>Daneben</button><button class="ghost" data-inp></button><button class="crm" data-undo>Rückgängig</button></div></div>`;
   drawInput(); drawGame(); botCheck(700);
 }
@@ -576,11 +590,171 @@ function result() {
   const S = stateOf(resId), fr = c.mode === 'free', w = fr ? who(c.pl[0]) : c.done && S.winner >= 0 ? who(c.pl[S.winner]) : null;
   return `<div class="row"><button class="ghost" data-go="hist" aria-label="Zum Verlauf">‹</button><span class="mut">${esc(mName(c))} · ${dt(c.t0)}, ${hm(c.t0)}</span></div>
   <div class="row" style="margin:18px 0;gap:16px">${w ? `<div style="zoom:1.9">${av(w)}</div>` : ''}<h1>${fr ? 'Training von ' + esc(w.name) : w ? esc(w.name) + (c.pl.length > 1 ? ' gewinnt' : ' hat es geschafft') : c.done ? 'Unentschieden' : 'Noch nicht fertig'}</h1></div>
-  <div class="row wrap">${c.done ? `<button class="red" data-again="${c.id}">${fr ? 'Neues Training' : 'Revanche'}</button>${fr && canEdit(c) ? `<button data-resume="${c.id}">Weiter trainieren</button>` : ''}` : canEdit(c) ? `<button class="red" data-resume="${c.id}">Weiterspielen</button>` : ''}${c.pl.some(p => DB.players[p.id]) ? `<button class="crm" data-mana="${c.id}">Genau analysieren</button>` : ''}${c.done && !fr && canEdit(c) && mList()[0]?.id === c.id ? `<button class="ghost" data-undoend="${c.id}">Letzten Dart zurücknehmen</button>` : ''}</div>
+  <div class="row wrap">${c.tn && DB.tours[c.tn.id] ? `<button class="red" data-tid="${c.tn.id}">Zum Turnier</button>` : ''}${c.done && c.tn ? '' : c.done ? `<button class="red" data-again="${c.id}">${fr ? 'Neues Training' : 'Revanche'}</button>${fr && canEdit(c) ? `<button data-resume="${c.id}">Weiter trainieren</button>` : ''}` : canEdit(c) ? `<button class="red" data-resume="${c.id}">Weiterspielen</button>` : ''}${c.pl.some(p => DB.players[p.id]) ? `<button class="crm" data-mana="${c.id}">Genau analysieren</button>` : ''}${c.done && !fr && canEdit(c) && mList()[0]?.id === c.id ? `<button class="ghost" data-undoend="${c.id}">Letzten Dart zurücknehmen</button>` : ''}</div>
+  ${voteInfo(c)}
   <div class="split" style="margin-top:26px"><div><div class="chips" style="margin-bottom:10px">${c.pl.map((p, i) => `<button data-resp="${i}" aria-pressed="${resP === i}">${esc(who(p).name)}</button>`).join('')}</div>${hitView()}</div><div>${cmpTable(S, c)}${S.legs.length > 1 ? `<h3 style="margin:22px 0 8px">Legs</h3>${S.legs.map((l, i) => `<div class="row sp" style="padding:6px 0;border-bottom:1px solid var(--ln)"><span class="mut sm">${S.o.sets > 1 ? 'Satz ' + l.set + ', ' : ''}Leg ${i + 1}</span><span>${esc(who(c.pl[l.p]).name)} mit ${l.darts[l.p]} Darts</span></div>`).join('')}` : ''}</div></div>
   ${C.adm ? `<button class="ghost" style="margin-top:28px" data-delm="${c.id}">Spiel löschen</button>` : ''}`;
 }
 function resDraw() { hitD = stateOf(resId).darts.filter(d => d.p === resP).map(d => ({ d, c: '#ffd84a' })); hitDraw(); }
+/* ================= Spiele bestätigen =================
+   DB.votes['spiel-spieler'] = { m, p, ok, h, all? }. Ein Spiel zählt für Rangliste und Bilanz, wenn alle Mitspieler
+   außer dem, der es eingetragen hat, zustimmen. h ist der Fingerabdruck des Ergebnisses: Ändert es sich, gilt die Stimme nicht mehr.
+   all: Entscheidung des Admins für alle. Spiele, die vor CUT auf dem Server lagen (C.old), zählen ohne Bestätigung. */
+const CUT = Date.UTC(2026, 11, 31, 23);
+const sigs = new Map();
+function sig(m) {
+  const t = m.d + '|' + m.w + '|' + m.pl.map(p => p.id).join(), c = sigs.get(m.id); if (c && c.t === t) return c.h;
+  let a = 5381, b = 52711; for (let i = 0; i < t.length; i++) { const x = t.charCodeAt(i); a = (a * 33 ^ x) >>> 0; b = (b * 31 + x) >>> 0; }
+  const h = a.toString(36) + b.toString(36); sigs.set(m.id, { t, h }); return h;
+}
+const vote = (m, id) => { const v = DB.votes[m.id + '-' + id]; return v && v.h === sig(m) ? v : null; };
+const need = m => humans(m.pl).map(p => p.id).filter((id, i, l) => id !== m.by && DB.players[id] && l.indexOf(id) === i);
+function vstate(m) {
+  if (!m.done || humans(m.pl).length < 2 || C.old?.[m.id]) return { s: 'ok' };
+  const a = vote(m, C.ap); if (a?.all) return a.ok ? { s: 'ok' } : { s: 'no', by: C.ap };
+  const n = need(m), no = n.find(id => vote(m, id)?.ok === false); if (no) return { s: 'no', by: no };
+  const l = n.filter(id => !vote(m, id)); return l.length ? { s: 'wait', l } : { s: 'ok' };
+}
+const counts = m => vstate(m).s === 'ok', rated = m => !!m.d && (humans(m.pl).length < 2 || (m.done && counts(m)));
+const nameOf = id => who({ id, name: roster?.[id]?.name || 'Unbekannt' }).name;
+const andList = l => l.length < 2 ? l.join('') : l.slice(0, -1).join(', ') + ' und ' + l.at(-1);
+const toConfirm = () => mList().filter(m => { const v = vstate(m); return v.s === 'wait' && v.l.includes(C.pid); });
+function cast(m, ok, all) {
+  const id = m.id + '-' + C.pid; put('votes', id, { id, m: m.id, p: C.pid, ok, h: sig(m), t: Date.now(), ...(all ? { all: true } : {}) });
+  if (all) logA(ok ? 'Spiel als Admin bestätigt' : 'Spiel als Admin abgelehnt', gameText(m));
+}
+const gameText = m => `${mName(m)}: ${m.pl.map(p => who(p).name).join(' gegen ')}, ${dt(m.t0)}, ${hm(m.t0)}`;
+const voteBtns = m => `<div class="row"><button class="red gr" data-cfy="${m.id}">Stimmt</button><button class="ghost gr" data-cfn="${m.id}">Stimmt nicht</button></div>`;
+function confirmList() {
+  const l = toConfirm(); if (!l.length) return '';
+  return `<section class="ask"><h2>Bitte bestätigen</h2><p class="mut" style="margin:6px 0 12px">Diese Spiele haben andere mit dir eingetragen. Sie zählen erst, wenn du zustimmst.</p>${l.slice(0, 10).map(m => `<div class="cf">${gameCard(m)}${voteBtns(m)}</div>`).join('')}${l.length > 1 ? `<button class="ghost" style="width:100%;margin-top:6px" data-cfall>Alle ${l.length} bestätigen</button>` : ''}</section>`;
+}
+/* Status auf der Ergebnisseite */
+function voteInfo(m) {
+  if (!m.done || humans(m.pl).length < 2 || C.old?.[m.id]) return '';
+  const v = vstate(m), t = v.s === 'ok' ? 'Bestätigt. Das Spiel zählt für Rangliste und Bilanz.' : v.s === 'no' ? `${esc(nameOf(v.by))} hat das Ergebnis abgelehnt. Das Spiel zählt nicht.` : `Zählt noch nicht. Es fehlt die Bestätigung von ${esc(andList(v.l.map(nameOf)))}.`;
+  const mine = need(m).includes(C.pid) && !vote(m, C.ap)?.all ? vote(m, C.pid) : undefined;
+  return `<section class="${v.s === 'ok' ? '' : 'ask'}" style="margin-top:18px"><p>${t}</p>${mine === null ? `<div style="margin-top:10px">${voteBtns(m)}</div>` : mine ? `<button class="ghost" style="margin-top:10px" data-${mine.ok ? 'cfn' : 'cfy'}="${m.id}">${mine.ok ? 'Doch ablehnen' : 'Doch bestätigen'}</button>` : ''}${C.adm && v.s !== 'ok' && mine !== null ? `<div class="row wrap" style="margin-top:10px"><button data-cadm="${m.id}">Als Admin bestätigen</button></div>` : ''}</section>`;
+}
+
+/* ================= Turnier =================
+   DB.tours[id] = { id, name, kind: 'ko' | 'rr', mode, o, pl, t0, by, wo }. pl steht schon in ausgeloster Reihenfolge.
+   Ergebnisse stehen nicht im Turnier, sondern kommen aus den Spielen mit m.tn = { id, k }. wo: kampflose Siege. */
+let TI = '';
+const TMODES = ['x01', 'cricket'], tList = () => Object.values(DB.tours).sort((a, b) => b.t0 - a.t0);
+function pairing(t, k, a, b) {
+  const r = { k, a, b, win: null, m: null, run: null, wo: false }; if (!a || !b) return r;
+  const l = mList().filter(m => m.tn?.id === t.id && m.tn.k === k && m.pl.length === 2 && has(m, a) && has(m, b) && [a, b, t.by, C.ap].includes(m.by)).reverse();
+  r.m = l.find(m => m.done && m.w >= 0 && vstate(m).s !== 'no') || null; r.run = r.m ? null : l.filter(m => !m.done).at(-1) || null;
+  if (r.m) { r.win = r.m.pl[r.m.w].id; const S = stateOf(r.m.id); r.sc = [a, b].map(id => points(S, r.m.pl.findIndex(p => p.id === id))); }
+  else if (t.wo?.[k] === a || t.wo?.[k] === b) { r.win = t.wo[k]; r.wo = true; }
+  return r;
+}
+const RN = { 1: 'Finale', 2: 'Halbfinale', 3: 'Viertelfinale', 4: 'Achtelfinale' };
+function tourState(t) {
+  const ids = t.pl.map(p => p.id), n = ids.length, rounds = [];
+  if (t.kind === 'ko') {
+    let s = [0]; while (s.length < n) s = s.flatMap(x => [x, s.length * 2 - 1 - x]);
+    let cur = s.map(i => i < n ? ids[i] : 'bye'); const R = Math.log2(s.length);
+    for (let r = 0; r < R; r++) {
+      const g = []; for (let i = 0; i < cur.length; i += 2) { const [a, b] = [cur[i], cur[i + 1]]; g.push(a === 'bye' || b === 'bye' ? { bye: true, a: a === 'bye' ? b : a, win: a === 'bye' ? b : a } : pairing(t, `r${r}m${i / 2}`, a, b)); }
+      rounds.push({ n: RN[R - r] || `Runde ${r + 1}`, g }); cur = g.map(x => x.win);
+    }
+    const all = rounds.flatMap(r => r.g).filter(g => !g.bye);
+    return { rounds, all, done: !!cur[0], champ: cur[0] ? [cur[0]] : [], now: rounds.find(r => r.g.some(g => !g.win))?.n };
+  }
+  let c = n % 2 ? [...ids, null] : [...ids]; const N = c.length;
+  for (let r = 0; r < N - 1; r++) {
+    const g = []; let free = null;
+    for (let i = 0; i < N / 2; i++) { let a = c[i], b = c[N - 1 - i]; if (!a || !b) { free = a || b; continue; } if (r % 2) [a, b] = [b, a]; g.push(pairing(t, `r${r}m${i}`, a, b)); }
+    rounds.push({ n: `Runde ${r + 1}`, g, free }); c = [c[0], c[N - 1], ...c.slice(1, N - 1)];
+  }
+  const all = rounds.flatMap(r => r.g), done = all.every(g => g.win);
+  const tab = ids.map(id => { const l = all.filter(g => g.win && (g.a === id || g.b === id)); return { id, n: l.length, s: l.filter(g => g.win === id).length, d: l.reduce((x, g) => x + (g.sc ? (g.a === id ? g.sc[0] - g.sc[1] : g.sc[1] - g.sc[0]) : 0), 0) }; });
+  const tied = (a, b) => a.s === b.s && a.d === b.d, h2h = (a, b) => { const g = all.find(x => (x.a === a.id && x.b === b.id) || (x.a === b.id && x.b === a.id)); return !g?.win ? 0 : g.win === a.id ? -1 : 1; };
+  tab.sort((a, b) => b.s - a.s || b.d - a.d);
+  for (let i = 0; i < tab.length - 1; i++) if (tied(tab[i], tab[i + 1]) && !(tab[i + 2] && tied(tab[i], tab[i + 2])) && !(i && tied(tab[i - 1], tab[i])) && h2h(tab[i], tab[i + 1]) > 0) [tab[i], tab[i + 1]] = [tab[i + 1], tab[i]];
+  let pos = 0; tab.forEach((x, i) => { const p = tab[i - 1], multi = p && tied(p, x) && ((tab[i - 2] && tied(tab[i - 2], x)) || (tab[i + 1] && tied(tab[i + 1], x))); if (!multi) pos = i + 1; x.pos = pos; });
+  return { rounds, all, tab, done, champ: done ? tab.filter(x => x.pos === 1).map(x => x.id) : [], now: rounds.find(r => r.g.some(g => !g.win))?.n };
+}
+const tWho = (t, id) => who(t.pl.find(p => p.id === id) || { id, name: '?' });
+function tourRow(t) {
+  const s = tourState(t), p = s.all.filter(g => g.win).length;
+  return `<button class="tc" data-tid="${t.id}">${s.done ? av(tWho(t, s.champ[0])) : `<span class="n tq">${p}/${s.all.length}</span>`}<span class="gr"><b>${esc(t.name)}</b><span class="mut sm">${s.done ? `${esc(andList(s.champ.map(i => tWho(t, i).name)))} ${s.champ.length > 1 ? 'teilen sich den Sieg' : 'hat gewonnen'} · ${dt(t.t0)}` : `${s.now} · ${t.pl.length} Spieler`}</span></span></button>`;
+}
+function tours() {
+  const l = tList(), a = l.filter(t => !tourState(t).done), b = l.filter(t => !a.includes(t));
+  return `<div class="row"><button class="ghost" data-go="home" aria-label="Zurück">‹</button><h1>Turniere</h1></div><button class="red" data-tnew style="margin-top:16px;width:100%">Neues Turnier</button>
+  ${a.length ? `<section><h2>Laufend</h2>${a.map(tourRow).join('')}</section>` : ''}${b.length ? `<section><h2>Beendet</h2>${b.map(tourRow).join('')}</section>` : ''}${l.length ? '' : '<section><p class="mut">Noch gab es kein Turnier. Ab drei Spielern kann es losgehen.</p></section>'}`;
+}
+function tourNew() {
+  const n = su.pl.length, ko = su.kind === 'ko', games = ko ? n - 1 : n * (n - 1) / 2, m = M[su.mode];
+  const f = m.f.map(([k, t, v]) => `<div class="opt"><span>${t}</span><div class="chips">${v.map(([x, l]) => `<button data-opt="${k}" data-val='${JSON.stringify(x)}' aria-pressed="${su.o[k] === x}">${l}</button>`).join('')}</div></div>`).join('');
+  return `<div class="row"><button class="ghost" data-go="tours" aria-label="Zurück">‹</button><h1>Neues Turnier</h1></div>
+  <section><label for="tn" class="sm mut">Name</label><input id="tn" maxlength="30" autocomplete="off" value="${esc(su.name)}"></section>
+  <section><h2>Wer macht mit?</h2><div class="pick">${pList().map(p => `<button data-tog="${p.id}" aria-pressed="${su.pl.some(q => q.id === p.id)}">${av(p)}${esc(p.name)}</button>`).join('')}</div></section>
+  <section><h2>Turnierform</h2><div class="seg3 two">${[['ko', 'K.-o.'], ['rr', 'Jeder gegen jeden']].map(([k, t]) => `<button data-tkind="${k}" aria-pressed="${su.kind === k}">${t}</button>`).join('')}</div><p class="mut sm" style="margin-top:8px">${ko ? 'Wer verliert, ist raus. Geht es nicht genau auf, bekommen Ausgeloste in der ersten Runde ein Freilos.' : 'Alle spielen einmal gegeneinander. Es zählen Siege, dann der Unterschied an Legs, dann das direkte Duell.'}</p></section>
+  <section><h2>Regeln</h2><div class="opt"><span>Spiel</span><div class="chips">${TMODES.map(k => `<button data-tmode="${k}" aria-pressed="${su.mode === k}">${M[k].n}</button>`).join('')}</div></div>${f}</section>
+  <button class="red go" data-tmake ${n < 3 || n > 16 ? 'disabled' : ''}>${n < 3 ? 'Mindestens 3 Spieler' : n > 16 ? 'Höchstens 16 Spieler' : `Auslosen und starten (${games} Spiele)`}</button>`;
+}
+function pairCard(t, g) {
+  const line = (id, i) => id ? `<div class="hr ${g.win === id ? 'won' : ''}">${av(tWho(t, id))}<span class="gr"><b>${esc(tWho(t, id).name)}</b>${g.win === id ? `<i>${g.wo ? 'Kampflos weiter' : 'Sieger'}</i>` : ''}</span><span class="n">${g.sc ? g.sc[i] : ''}</span></div>` : '<div class="hr"><span class="av"></span><span class="gr mut">Steht noch nicht fest</span></div>';
+  const boss = C.adm || t.by === C.pid, may = boss || g.a === C.pid || g.b === C.pid, fresh = g.run && g.run.by !== C.pid && Date.now() - g.run.t1 < 18e5; let act = '';
+  if (g.m) act = `<button class="ghost" data-res="${g.m.id}">Details</button>${vstate(g.m).s === 'wait' ? '<span class="mut sm">Noch nicht bestätigt</span>' : ''}`;
+  else if (g.a && g.b && !g.win) act = `${g.run && canEdit(g.run) && g.run.by === C.pid ? `<button class="red" data-resume="${g.run.id}">Weiterspielen</button>` : fresh ? `<b class="live">Läuft gerade</b><button class="ghost" data-res="${g.run.id}">Ansehen</button>` : may ? `<button class="red" data-tgo="${g.k}">Spiel starten</button>` : ''}${boss ? `<button class="ghost" data-two="${g.k}">Kampflos</button>` : ''}`;
+  else if (g.wo && boss) act = `<button class="ghost" data-two="${g.k}">Kampflos ändern</button>`;
+  return `<div class="pc">${line(g.a, 0)}${line(g.b, 1)}${act ? `<div class="row wrap">${act}</div>` : ''}</div>`;
+}
+function tour() {
+  const t = DB.tours[TI]; if (!t) { view = 'tours'; return tours(); }
+  const s = tourState(t), c = s.champ.map(i => tWho(t, i)), o = t.mode === 'x01' ? `${t.o.start}, ` : `${M[t.mode].n}, `;
+  return `<div class="row"><button class="ghost" data-go="tours" aria-label="Zurück">‹</button><h1>${esc(t.name)}</h1></div><p class="mut" style="margin-top:8px">${t.kind === 'ko' ? 'K.-o.' : 'Jeder gegen jeden'} · ${o}${t.o.sets > 1 ? t.o.sets + ' Sätze zum Sieg' : t.o.legs === 1 ? '1 Leg' : t.o.legs + ' Legs zum Sieg'} · ${s.all.filter(g => g.win).length} von ${s.all.length} Spielen fertig</p>
+  ${s.done ? `<section class="champ"><div class="row wrap">${c.map(p => av(p)).join('')}</div><h2>${esc(andList(c.map(p => p.name)))} ${c.length > 1 ? 'teilen sich den Turniersieg' : 'gewinnt das Turnier'}</h2></section>` : ''}
+  ${s.tab ? `<section><h2>Tabelle</h2><div class="tt"><div class="mut sm"><span></span><span>Spieler</span><span>Sp.</span><span>Siege</span><span>Legs</span></div>${s.tab.map(x => `<div><b class="n">${x.pos}</b><span class="row">${av(tWho(t, x.id))}<b>${esc(tWho(t, x.id).name)}</b></span><span>${x.n}</span><b class="n">${x.s}</b><span>${x.d > 0 ? '+' : ''}${x.d}</span></div>`).join('')}</div></section>` : ''}
+  ${s.rounds.map(r => `<section><h2>${r.n}</h2><div class="gcs">${r.g.filter(g => !g.bye).map(g => pairCard(t, g)).join('')}</div>${r.g.some(g => g.bye) ? `<p class="mut sm" style="margin-top:8px">Freilos: ${esc(andList(r.g.filter(g => g.bye).map(g => tWho(t, g.a).name)))}</p>` : ''}${r.free ? `<p class="mut sm" style="margin-top:8px">${esc(tWho(t, r.free).name)} setzt aus.</p>` : ''}</section>`).join('')}
+  ${C.adm ? `<button class="ghost" style="margin-top:28px" data-tdel="${t.id}">Turnier löschen</button>` : ''}`;
+}
+const tourHome = () => { const a = tList().filter(t => !tourState(t).done); return `<section><h2>Turnier</h2>${a.slice(0, 3).map(tourRow).join('')}<div class="row wrap" style="margin-top:12px"><button data-tnew>Neues Turnier</button>${tList().length ? '<button class="ghost" data-go="tours">Alle Turniere</button>' : ''}</div></section>`; };
+const TACT = {
+  tid: id => { TI = id; go('tour'); }, tnew: () => { su = { kind: 'ko', mode: 'x01', o: { ...M.x01.o, legs: 2 }, pl: [{ id: C.pid }], bot: 50, name: 'Turnier vom ' + new Date().toLocaleDateString('de-DE', { day: 'numeric', month: 'long' }) }; go('tnew'); },
+  tkind: k => { su.kind = k; render(); }, tmode: k => { su.mode = k; su.o = { ...M[k].o, legs: 2 }; render(); },
+  tmake: () => {
+    const name = ($('#tn').value.trim() || su.name || 'Turnier').slice(0, 30), id = uid(), l = su.pl.map(p => { const w = who(p); return { id: p.id, name: w.name, col: w.col || '' }; });
+    for (let i = l.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [l[i], l[j]] = [l[j], l[i]]; }
+    put('tours', id, { id, name, kind: su.kind, mode: su.mode, o: { ...su.o }, pl: l, t0: Date.now(), by: C.pid, wo: {} }); TI = id; go('tour');
+  },
+  tgo: k => { const t = DB.tours[TI], g = tourState(t).all.find(x => x.k === k); if (!g?.a || !g.b || g.win) return render(); const l = [g.a, g.b].map(i => { const w = tWho(t, i); return { id: i, name: w.name, col: w.col || '' }; }); if (Math.random() < .5) l.reverse(); newGame({ mode: t.mode, o: { ...t.o }, pl: l, tn: { id: t.id, k } }); },
+  two: k => { const t = DB.tours[TI], g = tourState(t).all.find(x => x.k === k); if (!g) return; dlg.innerHTML = `<h2>Kampfloser Sieg</h2><p class="mut" style="margin:8px 0 14px">Wer kommt ohne Spiel weiter?</p>${[g.a, g.b].map(i => `<button class="tc" data-twin="${i}" data-twk="${k}">${av(tWho(t, i))}<b class="gr">${esc(tWho(t, i).name)}</b></button>`).join('')}<div class="row" style="margin-top:14px">${g.wo ? `<button class="gr" data-twin="" data-twk="${k}">Doch spielen</button>` : ''}<button class="ghost gr" data-close>Abbrechen</button></div>`; if (!dlg.open) dlg.showModal(); },
+  twin: (id, b) => { const t = DB.tours[TI], wo = { ...t.wo }; if (id) wo[b.dataset.twk] = id; else delete wo[b.dataset.twk]; put('tours', t.id, { ...t, wo }); if (C.adm && t.by !== C.pid) logA('Turnier geändert', t.name); dlg.close(); render(); },
+  tdel: id => { const n = DB.tours[id].name; ask('Turnier löschen?', 'Die gespielten Spiele bleiben im Verlauf.', 'Löschen', () => { put('tours', id, null); logA('Turnier gelöscht', n); go('tours'); }); },
+  cfy: id => { cast(DB.matches[id], true); note('Spiel bestätigt'); render(); }, cfn: id => ask('Ergebnis ablehnen?', 'Das Spiel zählt dann nicht für Rangliste, Bilanz und Turnier. Du kannst es dir später anders überlegen.', 'Ablehnen', () => { cast(DB.matches[id], false); render(); }),
+  cfall: () => { const l = toConfirm(); l.forEach(m => cast(m, true)); note(l.length + ' Spiele bestätigt'); render(); }, cadm: id => { cast(DB.matches[id], true, true); note('Als Admin bestätigt'); render(); },
+  lgm: () => { LN += 50; unlog?.(); unlog = null; watchOnline(); }
+};
+
+/* ================= Admin-Protokoll =================
+   dartsLog/{id} kann nur der Admin schreiben und lesen. Ändern oder löschen kann es niemand, auch der Admin nicht. */
+let LG = null, LN = 20, unlog = null, logging = false;
+function logA(a, x = '', id = uid() + uid()) { if (!C.adm) return; (C.lg ||= []).push({ id, a, x: String(x).slice(0, 200) }); saveC(); flushLog(); }
+async function flushLog() {
+  if (logging || !fb || !user || !C.adm || !C.lg?.length || navigator.onLine === false) return; logging = true;
+  while (C.adm && user && C.lg?.length) { const { id, a, x } = C.lg[0]; try { await fb.log(id, { uid: user.uid, own: isOwner(), dev: device(), a, x }); } catch (e) { if (e?.code !== 'permission-denied') break; } C.lg.shift(); saveC(); }
+  logging = false;
+}
+function logView() {
+  return `<section><h2>Protokoll</h2><p class="mut">Was als Admin geändert wurde. Einträge kann niemand löschen.</p>${LG === null ? '<p class="mut" style="margin-top:10px">Wird geladen …</p>' : LG.length ? LG.map(l => `<div class="jn"><b>${esc(String(l.a).slice(0, 60))}</b>${l.x ? `<span>${esc(String(l.x).slice(0, 200))}</span>` : ''}<span class="mut sm">${ago(l.t)} · ${esc(String(l.dev).slice(0, 80))}${l.own === true ? ', mit E-Mail' : ''}</span></div>`).join('') : '<p style="margin-top:10px">Noch keine Einträge.</p>'}${LG && LG.length >= LN ? '<button class="ghost" data-lgm style="margin-top:12px">Ältere anzeigen</button>' : ''}</section>`;
+}
+
+/* ================= Bildschirm anlassen =================
+   Nur im laufenden Spiel. Nach 10 Minuten ohne Eingabe darf das Handy wieder ausgehen. */
+let wl = null, wlb = false, wlt = 0;
+const unwake = () => { clearTimeout(wlt); wl?.release?.().catch(() => {}); wl = null; };
+async function awake() {
+  if (view !== 'game' || document.hidden) return unwake();
+  clearTimeout(wlt); wlt = setTimeout(unwake, 6e5); if (wl || wlb || !navigator.wakeLock) return;
+  wlb = true; try { const w = await navigator.wakeLock.request('screen'); w.addEventListener('release', () => { if (wl === w) wl = null; }); wl = w; if (view !== 'game') unwake(); } catch {} wlb = false;
+}
+
 /* Verlauf: Wer hat wann gegen wen gespielt? H.k Spiele oder Training, H.p Spieler, H.q Gegner, H.n Anzahl */
 let H = { k: 'duel', p: '', q: '', n: 30 };
 const solo = m => !!M[m.mode].tr || m.pl.length < 2, has = (m, id) => m.pl.some(p => p.id === id);
@@ -590,10 +764,10 @@ const points = (S, i) => { const P = S.P[i]; return S.o.sets > 1 && E.LEGGED[S.m
 const dayName = t => { const n = Math.round((day0() - new Date(t).setHours(0, 0, 0, 0)) / 864e5); return n === 0 ? 'Heute' : n === 1 ? 'Gestern' : new Date(t).toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long', ...(new Date(t).getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }) }); };
 const avgOf = (m, S, i) => m.mode === 'x01' || m.mode === 'free' ? 'Ø ' + f1(E.liveAvg(S, i)) : '';
 /* Siege von a und b in Spielen, die nur die beiden gegeneinander hatten */
-function duels(a, b) { const l = mList().filter(m => m.done && !solo(m) && m.pl.length === 2 && has(m, a) && has(m, b)), w = id => l.filter(m => m.pl[m.w]?.id === id).length; return { n: l.length, a: w(a), b: w(b) }; }
+function duels(a, b) { const l = mList().filter(m => m.done && !solo(m) && counts(m) && m.pl.length === 2 && has(m, a) && has(m, b)), w = id => l.filter(m => m.pl[m.w]?.id === id).length; return { n: l.length, a: w(a), b: w(b) }; }
 function gameCard(m) {
   const S = stateOf(m.id), w = m.done ? S.winner : null, live = !m.done && Date.now() - m.t1 < 9e5;
-  const tag = m.done ? w === -1 ? 'Unentschieden' : '' : live ? 'Läuft gerade' : 'Nicht beendet';
+  const vs = vstate(m).s, tag = m.done ? vs === 'wait' ? 'Nicht bestätigt' : vs === 'no' ? 'Abgelehnt' : w === -1 ? 'Unentschieden' : '' : live ? 'Läuft gerade' : 'Nicht beendet';
   const top = `<span class="hm"><span>${hm(m.t0)} Uhr · ${esc(mName(m))}${m.pl.length > 2 ? ` · ${m.pl.length} Spieler` : ''}</span>${tag ? `<b class="${live ? 'live' : ''}">${tag}</b>` : ''}</span>`;
   if (m.pl.length > 2) {
     const o = m.pl.map((p, i) => i).sort((a, b) => (b === w) - (a === w) || points(S, b) - points(S, a));
@@ -608,7 +782,7 @@ function trainCard(m) {
 }
 function balance() {
   if (H.k !== 'duel' || !H.p) return '';
-  const me = who({ id: H.p }), l = mList().filter(m => m.done && !solo(m) && has(m, H.p));
+  const me = who({ id: H.p }), l = mList().filter(m => m.done && !solo(m) && counts(m) && has(m, H.p));
   if (H.q) { const o = who({ id: H.q }), d = duels(H.p, H.q); return `<section class="hb2"><div class="hv"><span class="hs">${av(me)}<b>${esc(me.name)}</b></span><span class="hx"><span class="n">${d.a} : ${d.b}</span><span class="hu">Siege</span></span><span class="hs">${av(o)}<b>${esc(o.name)}</b></span></div><button class="ghost" data-hq="">Alle Gegner von ${esc(me.name)}</button></section>`; }
   if (!l.length) return '';
   const won = l.filter(m => m.pl[m.w]?.id === H.p).length, op = pList().filter(p => p.id !== H.p).map(p => ({ p, d: duels(H.p, p.id) })).filter(q => q.d.n).sort((a, b) => b.d.n - a.d.n);
@@ -622,7 +796,7 @@ function hist() {
   return `<h1>Verlauf</h1><p class="mut" style="margin:6px 0 16px">${t ? 'Wer hat wann trainiert?' : 'Wer hat wann gegen wen gespielt?'} Tippe auf einen Eintrag für alle Details.</p>
   <div class="seg3 two">${[['duel', 'Spiele', 0], ['train', 'Training', 1]].map(([k, n, s]) => `<button data-hk="${k}" aria-pressed="${H.k === k}">${n} (${all.filter(m => solo(m) === !!s).length})</button>`).join('')}</div>
   <div class="chips sc hp" style="margin-top:12px"><button data-hp="" aria-pressed="${!H.p}">Alle</button>${pList().map(p => `<button data-hp="${p.id}" class="row" aria-pressed="${H.p === p.id}">${av(p)}${esc(p.name)}</button>`).join('')}</div>
-  ${balance()}
+  ${t ? '' : confirmList()}${balance()}
   ${days.map(q => `<section class="hd"><h2>${q.d}</h2><div class="${t ? '' : 'gcs'}">${q.l.map(t ? trainCard : gameCard).join('')}</div></section>`).join('') || `<section><p>${H.p ? none : t ? 'Noch hat niemand trainiert.' : 'Noch hat niemand gegeneinander gespielt.'}</p><button class="red" style="margin-top:14px" data-mode="${t ? 'free' : 'x01'}">${t ? 'Training starten' : 'Spiel starten'}</button></section>`}
   ${l.length > H.n ? `<button class="ghost" style="width:100%;margin-top:20px" data-hn>Ältere anzeigen (${l.length - H.n})</button>` : ''}`;
 }
@@ -631,7 +805,7 @@ function hist() {
 const day0 = () => new Date().setHours(0, 0, 0, 0), mkey = t => { const d = new Date(t); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); };
 const inCat = (m, c) => !c || c === 'all' || !!M[m.mode].tr === (c === 'train');
 function collect(pid, scope, mode, leg, cat) {
-  let ms = mList().filter(m => m.d && m.pl.some(p => p.id === pid) && (mode === 'all' || m.mode === mode) && inCat(m, cat)); const now = Date.now();
+  let ms = mList().filter(m => m.d && m.pl.some(p => p.id === pid) && vote(m, pid)?.ok !== false && (mode === 'all' || m.mode === mode) && inCat(m, cat)); const now = Date.now();
   if (/^m:/.test(scope)) ms = mList().filter(m => m.id === scope.slice(2) && m.pl.some(p => p.id === pid));
   else if (/^\d{4}-/.test(scope)) ms = ms.filter(m => mkey(m.t0) === scope);
   else if (scope === 'today') ms = ms.filter(m => m.t0 >= day0()); else if (scope === '7' || scope === '30') ms = ms.filter(m => m.t0 >= now - scope * 864e5);
@@ -652,7 +826,7 @@ const MIND = 30; // so viele Darts braucht man für die Average-Wertung
 const anaTabs = () => `<h1>Analyse</h1><div class="seg3 two" style="margin-top:14px"><button data-rk="" aria-pressed="${!R.on}">Spieler</button><button data-rk="1" aria-pressed="${R.on}">Rangliste</button></div>`;
 const monthName = k => new Date(k + '-15').toLocaleDateString('de-DE', { month: 'long', year: 'numeric' });
 function ranking() {
-  const ms = mList().filter(m => m.d), months = [...new Set(ms.map(m => mkey(m.t0)))], sel = R.m === 'all' || months.includes(R.m) ? R.m : months[0] || 'all', l = sel === 'all' ? ms : ms.filter(m => mkey(m.t0) === sel);
+  const ms = mList().filter(rated), months = [...new Set(ms.map(m => mkey(m.t0)))], sel = R.m === 'all' || months.includes(R.m) ? R.m : months[0] || 'all', l = sel === 'all' ? ms : ms.filter(m => mkey(m.t0) === sel);
   const rows = pList().map(p => {
     const mine = l.filter(m => has(m, p.id)), g = mine.filter(m => m.done && !M[m.mode].tr && humans(m.pl).length > 1);
     const st = E.x01Stats(mine.filter(m => m.mode === 'x01').map(m => ({ S: stateOf(m.id), p: m.pl.findIndex(q => q.id === p.id) })));
@@ -663,7 +837,7 @@ function ranking() {
   const tie = (a, b) => val(a) === val(b) && (k !== 'win' || a.n === b.n); let pos = 0;
   const line = r => [k !== 'win' && `${r.win} ${r.win === 1 ? 'Sieg' : 'Siege'}`, k === 'win' && `aus ${r.n} ${r.n === 1 ? 'Spiel' : 'Spielen'}`, k !== 'avg' && r.darts > 0 && 'Ø ' + f1(r.avg), k === 'avg' && r.darts + ' Darts', k !== 'max' && `${r.max}× 180`].filter(Boolean).join(' · ');
   const row = (r, i) => { if (i === 0 || !tie(l1[i - 1], r)) pos = i + 1; return `<button class="tc rk ${pos === 1 && val(r) > 0 ? 'first' : ''}" data-rp="${r.p.id}" data-rpm="${sel}"><span class="n pl">${pos}</span>${av(r.p)}<span class="gr"><b>${esc(r.p.name)}</b><span class="mut sm">${line(r)}</span></span><span class="n v">${k === 'avg' ? f1(r.avg) : r[k]}</span></button>`; };
-  const why = { win: 'Gezählt werden beendete Spiele gegen andere Nutzer. Training und Spiele nur gegen den Computer zählen nicht. Bei gleich vielen Siegen liegt vorne, wer dafür weniger Spiele gebraucht hat.', avg: `Average pro 3 Darts aus 501 & Co. Dafür braucht man mindestens ${MIND} Darts in diesem Zeitraum.`, max: 'Gezählt werden alle 180er aus 501 & Co., auch allein gespielt.' }[k];
+  const why = { win: 'Gezählt werden beendete Spiele gegen andere Nutzer, die alle Mitspieler bestätigt haben. Training und Spiele nur gegen den Computer zählen nicht. Bei gleich vielen Siegen liegt vorne, wer dafür weniger Spiele gebraucht hat.', avg: `Average pro 3 Darts aus 501 & Co. Dafür braucht man mindestens ${MIND} Darts in diesem Zeitraum.`, max: 'Gezählt werden alle 180er aus 501 & Co., auch allein gespielt.' }[k];
   return `${anaTabs()}<select id="rmon" aria-label="Zeitraum" style="margin-top:12px">${months.map(m => `<option value="${m}" ${m === sel ? 'selected' : ''}>${monthName(m)}</option>`).join('')}<option value="all" ${sel === 'all' ? 'selected' : ''}>Gesamte Zeit</option></select>
   <div class="chips" style="margin-top:12px">${[['win', 'Siege'], ['avg', 'Average'], ['max', '180er']].map(([q, t]) => `<button data-rs="${q}" aria-pressed="${k === q}">${t}</button>`).join('')}</div>
   <section>${l1.map(row).join('') || '<p>In diesem Zeitraum gibt es dafür noch keine Spiele.</p>'}${l2.length && l1.length ? `<p class="mut sm" style="margin-top:14px">Noch nicht in der Wertung: ${l2.map(r => esc(r.p.name)).join(', ')}</p>` : ''}<p class="mut sm" style="margin-top:14px">${why}</p></section>`;
@@ -711,7 +885,7 @@ function advice(list) {
   return `<section><h2>Ziel am besten auf ${L(r[0].s, r[0].m)}</h2><p class="mut" style="margin:4px 0 10px">Berechnet aus deiner Streuung (${Math.round(sp)} mm, ${o.length} Darts): so viele Punkte pro Aufnahme bringt dir jedes Ziel.${sure ? '' : ' Dein Ziel ist hier geschätzt. Der Präzisionstest macht es genauer.'}</p>${r.map((q, i) => `<div class="hb"><b>${L(q.s, q.m)}</b><div class="bar"><i style="width:${q.avg / r[0].avg * 100}%;${i ? '' : 'background:var(--yl)'}"></i></div><span>${f1(q.avg)} Pkt.</span></div>`).join('')}</section>`;
 }
 function duel() {
-  const o = pList().filter(p => p.id !== A.p).map(p => { const ms = mList().filter(m => m.done && m.w >= 0 && m.pl.length > 1 && m.pl.some(q => q.id === p.id) && m.pl.some(q => q.id === A.p)); return { p, a: ms.filter(m => m.pl[m.w].id === A.p).length, b: ms.filter(m => m.pl[m.w].id === p.id).length, n: ms.length }; }).filter(q => q.n);
+  const o = pList().filter(p => p.id !== A.p).map(p => { const ms = mList().filter(m => m.done && m.w >= 0 && counts(m) && m.pl.length > 1 && m.pl.some(q => q.id === p.id) && m.pl.some(q => q.id === A.p)); return { p, a: ms.filter(m => m.pl[m.w].id === A.p).length, b: ms.filter(m => m.pl[m.w].id === p.id).length, n: ms.length }; }).filter(q => q.n);
   return o.length ? `<section><h2>Direkte Duelle, insgesamt</h2>${o.map(q => `<div class="row" style="padding:8px 0;border-bottom:1px solid var(--ln)">${av(q.p)}<span class="gr">gegen ${esc(q.p.name)}</span><b class="n" style="font-size:28px">${q.a} : ${q.b}</b></div>`).join('')}</section>` : '';
 }
 function badges() {
@@ -788,13 +962,14 @@ function beatSoon() { clearTimeout(bto); bto = setTimeout(beat, 1200); }
 setInterval(() => { if (!document.hidden) beat(true); }, 60000);
 setInterval(() => { if (view === 'adm' && !document.hidden) redraw(); }, 15000);
 function watchOnline() {
-  if (view !== 'adm' || !C.adm || !fb) { unon?.(); unon = null; return; }
+  if (view !== 'adm' || !C.adm || !fb) { unon?.(); unon = null; unlog?.(); unlog = null; return; }
+  if (!unlog) unlog = fb.logs(LN, l => { LG = l; redraw(); }, () => { onerr = true; LG = []; redraw(); });
   if (!unon) unon = fb.online(l => { onerr = false; ON = {}; for (const o of l) if (okId.test(o.id)) ON[o.id] = o; redraw(); }, () => { onerr = true; redraw(); });
 }
 const isOn = p => ON[p.id]?.on === true && Date.now() - ON[p.id].t < 150000;
 const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 2 ? 'gerade eben' : m < 60 ? `vor ${m} Minuten` : m < 1440 && new Date(t).getDate() === new Date().getDate() ? `heute um ${hm(t)}` : `${dt(t)}, ${hm(t)}`; };
 function doing(p) {
-  const o = ON[p.id], T = { home: 'Auf der Startseite', setup: 'Richtet ein Spiel ein', ana: 'Schaut die Analyse an', hist: 'Im Verlauf', res: 'Schaut ein Ergebnis an', pl: 'Bei Spielern und Einstellungen', adm: 'Im Admin-Fenster' };
+  const o = ON[p.id], T = { home: 'Auf der Startseite', setup: 'Richtet ein Spiel ein', ana: 'Schaut die Analyse an', hist: 'Im Verlauf', res: 'Schaut ein Ergebnis an', pl: 'Bei Spielern und Einstellungen', adm: 'Im Admin-Fenster', tour: 'Schaut ein Turnier an', tours: 'Bei den Turnieren', tnew: 'Plant ein Turnier' };
   if (o.v !== 'game') return `<span class="mut sm">${Object.hasOwn(T, o.v) ? T[o.v] : 'In der App'}</span>`;
   const m = okId.test(o.m) ? DB.matches[o.m] : null; if (!m) return '<span class="mut sm">Startet gerade ein Spiel</span>';
   const S = stateOf(m.id), st = m.pl.map((q, i) => { const d = S.darts.filter(x => x.p === i), a = d.length ? 'Ø ' + f1(d.reduce((s, x) => s + x.pts, 0) / d.length * 3) : 'noch kein Dart'; return `<span class="row sp sm"><span>${esc(who(q).name)}</span><span>${m.mode === 'x01' ? `Rest <b>${S.P[i].rem}</b> · ${a}` : m.mode === 'free' ? `${d.length} Darts · ${a}` : `${d.length} Darts`}</span></span>`; }).join('');
@@ -808,6 +983,7 @@ function admin() {
   <section><h2>Jetzt online: ${on.length}</h2>${onerr ? '<p class="mut">Die Online-Anzeige ist gesperrt. Trag die neuen Regeln in Firebase ein und lade die App neu.</p>' : on.length ? on.map(p => row(p, doing(p), ON[p.id].v === 'game' && DB.matches[ON[p.id].m] ? `<button data-res="${ON[p.id].m}">Ansehen</button>` : '')).join('') : '<p class="mut">Gerade ist niemand online.</p>'}</section>
   <section><h2>Alle Nutzer</h2>${l.map(p => { const n = mList().filter(m => m.pl.some(q => q.id === p.id)), h = n.filter(m => m.t0 >= d0).length; return row(p, `<span class="mut sm">${isOn(p) ? 'Online' : ON[p.id]?.t ? 'Zuletzt online: ' + ago(ON[p.id].t) : 'War noch nicht online'}</span><span class="mut sm">${h} heute, ${n.length} Spiele insgesamt · ${inUse(roster?.[p.id]) ? 'PIN festgelegt' : 'noch keine PIN'}</span>`, `<button class="ghost" data-edit="${p.id}">Ändern</button>`); }).join('')}</section>
   ${adminDevices()}
+  ${logView()}
   ${locked() ? '' : `<section><h2>Anmeldungen erlauben</h2><p class="mut">${isOpen() ? 'Offen: Wer den Link hat, kann eine Anmeldung anfragen. Rein kommt nur, wer den Code von dir bekommt. Schicken Trolle viele Anfragen, sperre sie hier ganz.' : 'Gesperrt: Nur bestehende Nutzer mit PIN kommen in die App. PIN-Anfragen funktionieren weiter.'}</p><button class="${isOpen() ? 'red' : ''}" data-open style="margin-top:12px">${isOpen() ? 'Neue Anmeldungen sperren' : 'Neue Anmeldungen erlauben'}</button></section>`}`;
 }
 
@@ -838,7 +1014,7 @@ async function photo(f) {
 function ask(t, sub, btn, fn) { dlg.innerHTML = `<h2>${esc(t)}</h2><p class="mut" style="margin:8px 0 18px">${esc(sub)}</p><div class="row"><button class="red gr" data-yes>${btn}</button><button class="ghost gr" data-close>Abbrechen</button></div>`; if (!dlg.open) dlg.showModal(); $('[data-yes]').onclick = () => { dlg.close(); fn(); }; }
 async function exp(k) {
   let data, filename;
-  if (k === 'json') { data = JSON.stringify({ app: 'wurflinie', v: 1, players: DB.players, matches: DB.matches }); filename = 'wurflinie-sicherung.json'; }
+  if (k === 'json') { data = JSON.stringify({ app: 'wurflinie', v: 1, ...DB }); filename = 'wurflinie-sicherung.json'; }
   else { const q = t => '"' + String(t).replace(/^[=+\-@]/, "'$&").replace(/"/g, '""') + '"'; data = '\ufeffDatum;Spiel;Spieler;Satz;Leg;Aufnahme;Dart;Feld;Punkte;x_mm;y_mm;Position\n' + mList().reverse().flatMap(m => stateOf(m.id).darts.map(d => [new Date(m.t0).toLocaleString('de-DE'), q(mName(m)), q(who(m.pl[d.p]).name), d.set, d.leg, d.v + 1, d.i + 1, L(d.s, d.m), d.s * d.m, String(d.x).replace('.', ','), String(d.y).replace('.', ','), d.e ? 'genau' : 'geschätzt'].join(';'))).join('\n'); filename = 'wurflinie-wuerfe.csv'; }
   const u = URL.createObjectURL(new Blob([data], { type: k === 'json' ? 'application/json' : 'text/csv;charset=utf-8' })), l = document.createElement('a');
   l.href = u; l.download = filename; document.body.append(l); l.click(); l.remove(); setTimeout(() => URL.revokeObjectURL(u), 10000);
@@ -847,6 +1023,8 @@ async function imp(f) {
   try { const j = JSON.parse(await f.text()); if (j.app !== 'wurflinie') throw 0; let n = 0; if (!C.pid && !setupU) return; const add = (k, id, v) => { if (C.pid) put(k, id, v); else { DB[k][id] = v; local(); } n++; };
     for (const p of Object.values(j.players || {})) if (!DB.players[p.id] && check('players', p.id, p)) add('players', p.id, p);
     for (const m of Object.values(j.matches || {})) if (!DB.matches[m.id] && check('matches', m.id, m)) add('matches', m.id, m);
+    for (const k of ['votes', 'tours']) for (const v of Object.values(j[k] || {})) if (!DB[k][v.id] && check(k, v.id, v)) add(k, v.id, v);
+    if (C.pid) { for (const m of Object.values(j.matches || {})) { const q = DB.matches[m.id]; if (q && q.t0 < CUT && !C.old?.[m.id] && vstate(q).s === 'wait') put('votes', q.id + '-' + C.pid, { id: q.id + '-' + C.pid, m: q.id, p: C.pid, ok: true, all: true, h: sig(q), t: Date.now() }); } logA('Sicherung eingelesen', n + ' Einträge'); }
     note(n + ' Einträge eingelesen'); render();
   } catch { note('Das ist keine Sicherung aus dieser App.'); }
 }
@@ -868,31 +1046,32 @@ const ACT = {
   k: k => { if (!human()) return; let s = +k, m = G.mult; if (s === 50) { s = 25; m = 2; } else if (s === 25) m = m === 2 ? 2 : 1; hit({ s, m, ...E.randomIn(s, m), e: 0 }); ACT.mu('1'); },
   again: id => { const c = DB.matches[id], o = { ...c.o }; if (c.mode === 'killer') { const r = [...E.RING].sort(() => Math.random() - .5); o.nums = c.pl.map((_, i) => r[i % 20]); } newGame({ mode: c.mode, o, pl: [...c.pl.slice(1), c.pl[0]] }); },
   undoend: id => { openGame(id); undo(); }, mana: id => { R.on = false; const c = DB.matches[id]; A = { ...A, p: (DB.players[c.pl[resP]?.id] ? c.pl[resP] : c.pl.find(p => DB.players[p.id])).id, scope: 'm:' + id, leg: 'all', di: 'all' }; go('ana'); },
-  resp: i => { resP = +i; render(); }, delm: id => ask('Spiel löschen?', 'Alle Würfe daraus verschwinden auch aus der Analyse.', 'Löschen', () => { put('matches', id, null); go('hist'); }),
+  resp: i => { resP = +i; render(); }, delm: id => ask('Spiel löschen?', 'Alle Würfe daraus verschwinden auch aus der Analyse.', 'Löschen', () => { logA('Spiel gelöscht', gameText(DB.matches[id])); for (const v of Object.values(DB.votes)) if (v.m === id) put('votes', v.id, null); put('matches', id, null); go('hist'); }),
   gr: k => { A.gr = k; $('#trsec').outerHTML = trendSec(); drawTrend(); },
   rk: k => { R.on = !!k; render(); }, rs: k => { R.s = k; render(); }, rp: (id, b) => { R.on = false; A.p = id; A.scope = b.dataset.rpm; A.mode = 'all'; A.cat = 'all'; A.leg = 'all'; go('ana'); },
-  hk: k => { H.k = k; H.n = 30; H.q = ''; render(); }, hp: k => { H.p = k; H.q = ''; H.n = 30; render(); }, hq: k => { H.q = k; H.n = 30; render(); scrollTo(0, 0); }, hn: () => { H.n += 30; render(); }, ap: k => { A.p = k; render(); }, sc: k => { A.scope = k; A.leg = 'all'; render(); }, av: k => { A.v = k; document.querySelectorAll('[data-av]').forEach(b => b.setAttribute('aria-pressed', b.dataset.av === k)); anaDraw(); }, di: k => { A.di = k; render(); }, ex: () => { A.ex = !A.ex; render(); },
+  ...TACT,
+  hk: (k, b) => { if (b && 'goh' in b.dataset) view = 'hist'; H.k = k; H.n = 30; H.q = ''; render(); }, hp: k => { H.p = k; H.q = ''; H.n = 30; render(); }, hq: k => { H.q = k; H.n = 30; render(); scrollTo(0, 0); }, hn: () => { H.n += 30; render(); }, ap: k => { A.p = k; render(); }, sc: k => { A.scope = k; A.leg = 'all'; render(); }, av: k => { A.v = k; document.querySelectorAll('[data-av]').forEach(b => b.setAttribute('aria-pressed', b.dataset.av === k)); anaDraw(); }, di: k => { A.di = k; render(); }, ex: () => { A.ex = !A.ex; render(); },
   close: () => dlg.close(), ph: () => $('#phf').click(), phx: () => { keep(); delete ed.photo; drawEd(); }, fig: k => { keep(); ed.av = k; delete ed.photo; drawEd(); }, col: k => { keep(); ed.col = k; drawEd(); },
-  esave: () => { keep(); ed.name = ed.name.trim(); if (!ed.name) { note('Bitte gib einen Namen ein.'); return $('#en').focus(); } const nw = ed.neu; delete ed.neu; put('players', ed.id, ed); dlg.close(); if (nw && view === 'setup') su.pl.push({ id: ed.id }); render(); },
-  edel: () => { const id = ed.id; ask('Spieler löschen?', 'Die gespielten Spiele bleiben im Verlauf, die Analyse des Spielers verschwindet.', 'Löschen', () => { put('players', id, null); if (su) su.pl = su.pl.filter(p => p.id !== id); render(); }); },
+  esave: () => { keep(); ed.name = ed.name.trim(); if (!ed.name) { note('Bitte gib einen Namen ein.'); return $('#en').focus(); } const nw = ed.neu, on = DB.players[ed.id]?.name; delete ed.neu; if (nw) logA('Spieler angelegt', ed.name); else if (on !== ed.name) logA('Nutzer umbenannt', `${on} heißt jetzt ${ed.name}`); else if (ed.id !== C.pid) logA('Profil geändert', ed.name); put('players', ed.id, ed); dlg.close(); if (nw && view === 'setup') su.pl.push({ id: ed.id }); render(); },
+  edel: () => { const id = ed.id; ask('Spieler löschen?', 'Die gespielten Spiele bleiben im Verlauf, die Analyse des Spielers verschwindet.', 'Löschen', () => { logA('Nutzer gelöscht', DB.players[id]?.name); put('players', id, null); if (su) su.pl = su.pl.filter(p => p.id !== id); render(); }); },
   exp, who: id => pick(id), forgot, owner, unwait: async () => { const w = C.wait; delete C.wait; saveC(); try { await fb.del('dartsResets', w.uid); await fb.logout(); } catch {} render(); },
-  out: async () => { await Promise.race([flush(), new Promise(r => setTimeout(r, 1500))]); if (!C.pid) return; const n = Object.keys(Q()).length, go2 = async () => { if (C.adm && C.sid) fb.del('dartsAdmins', C.sid).catch(() => {}); try { await Promise.race([fb.beat(C.pid, { on: false, v: '', m: '' }), new Promise(r => setTimeout(r, 1200))]); } catch {} leaveUser(); try { await fb?.logout(); } catch {} }; if (!n) return go2(); ask('Noch nicht alles hochgeladen', 'Der Rest bleibt auf diesem Gerät und wird hochgeladen, wenn du dich hier wieder anmeldest.', 'Trotzdem abmelden', go2); },
-  yesr: async id => { const r = resets.find(q => q.id === id); if (!r) return; try { await fb.approve(r); note('Neue PIN freigegeben'); } catch { note('Freigeben hat nicht geklappt.'); } },
-  nor: async id => { try { await fb.del('dartsResets', id); note('Anfrage abgelehnt'); } catch { note('Ablehnen hat nicht geklappt.'); } },
+  out: async () => { await Promise.race([flush(), new Promise(r => setTimeout(r, 1500))]); if (!C.pid) return; const n = Object.keys(Q()).length, go2 = async () => { if (C.adm && C.sid) { logA('Admin abgemeldet'); fb.del('dartsAdmins', C.sid).catch(() => {}); await Promise.race([flushLog(), new Promise(r => setTimeout(r, 1200))]); } try { await Promise.race([fb.beat(C.pid, { on: false, v: '', m: '' }), new Promise(r => setTimeout(r, 1200))]); } catch {} leaveUser(); try { await fb?.logout(); } catch {} }; if (!n) return go2(); ask('Noch nicht alles hochgeladen', 'Der Rest bleibt auf diesem Gerät und wird hochgeladen, wenn du dich hier wieder anmeldest.', 'Trotzdem abmelden', go2); },
+  yesr: async id => { const r = resets.find(q => q.id === id); if (!r) return; try { await fb.approve(r); logA('Neue PIN freigegeben', roster[r.pid]?.name); note('Neue PIN freigegeben'); } catch { note('Freigeben hat nicht geklappt.'); } },
+  nor: async id => { const r = resets.find(q => q.id === id); try { await fb.del('dartsResets', id); logA('PIN-Anfrage abgelehnt', roster[r?.pid]?.name); note('Anfrage abgelehnt'); } catch { note('Ablehnen hat nicht geklappt.'); } },
   mine: id => { C.ok = [...(C.ok || []), id].slice(-30); saveC(); render(); },
   panic: () => ask('Notfall auslösen?', 'Alle anderen Admins werden sofort abgemeldet und niemand kann sich neu anmelden, bis du die Sperre aufhebst. Wer schon als normaler Nutzer spielt, bleibt angemeldet.', 'Jetzt sperren', async () => {
-    try { const l = others(), keep = await fb.lock(); user = { ...user, at: keep }; conf = { ...conf, lock: true, keep }; l.forEach(a => fb.del('dartsAdmins', a.id).catch(() => {})); note('Gesperrt. Alle anderen Admins sind abgemeldet.'); go('adm'); } catch { note('Das hat nicht geklappt. Prüfe dein Internet und die Regeln in Firebase.'); }
+    try { const l = others(), keep = await fb.lock(); user = { ...user, at: keep }; conf = { ...conf, lock: true, keep }; logA('Notfall-Sperre ausgelöst', l.length === 1 ? '1 anderes Gerät abgemeldet' : l.length + ' andere Geräte abgemeldet'); l.forEach(a => fb.del('dartsAdmins', a.id).catch(() => {})); note('Gesperrt. Alle anderen Admins sind abgemeldet.'); go('adm'); } catch { note('Das hat nicht geklappt. Prüfe dein Internet und die Regeln in Firebase.'); }
   }),
-  unlock: () => sheet('Neue Admin-PIN', 'Nimm eine PIN, die du noch nie benutzt hast. Danach sind Anmeldungen wieder möglich.', twoPins(conf.admin), 'Festlegen und entsperren', async () => { const pin = newPin(true), pid = conf.admin; await adminPin(pin, { lock: false, keep: 0 }); if (!isOwner()) enter(pid); else { dlg.close(); render(); } note('Neue PIN gilt, Anmeldungen sind wieder offen'); }),
+  unlock: () => sheet('Neue Admin-PIN', 'Nimm eine PIN, die du noch nie benutzt hast. Danach sind Anmeldungen wieder möglich.', twoPins(conf.admin), 'Festlegen und entsperren', async () => { const pin = newPin(true), pid = conf.admin; await adminPin(pin, { lock: false, keep: 0 }); if (!isOwner()) enter(pid); else { dlg.close(); render(); } logA('Notfall-Sperre aufgehoben', 'Mit neuer Admin-PIN'); note('Neue PIN gilt, Anmeldungen sind wieder offen'); }),
   newpin: () => { if (!user) return note('Dafür brauchst du Internet.'); if (locked()) return note('Während der Notfall-Sperre geht das nicht.');
-    if (isOwner()) return sheet('PIN neu festlegen', `Neue PIN für ${esc(adminName())}. Alle Geräte, die mit der alten PIN angemeldet sind, werden abgemeldet.`, twoPins(conf.admin), 'Festlegen', async () => { await adminPin(newPin(true)); dlg.close(); note('PIN geändert'); }); const a = C.pid === conf?.admin; sheet('PIN ändern', 'Auf deinen anderen Geräten meldest du dich danach neu an.', pinIn('p0', 'Bisherige PIN', a ? 12 : 4) + twoPins(C.pid), 'Ändern', async () => {
+    if (isOwner()) return sheet('PIN neu festlegen', `Neue PIN für ${esc(adminName())}. Alle Geräte, die mit der alten PIN angemeldet sind, werden abgemeldet.`, twoPins(conf.admin), 'Festlegen', async () => { await adminPin(newPin(true)); logA('Admin-PIN geändert'); dlg.close(); note('PIN geändert'); }); const a = C.pid === conf?.admin; sheet('PIN ändern', 'Auf deinen anderen Geräten meldest du dich danach neu an.', pinIn('p0', 'Bisherige PIN', a ? 12 : 4) + twoPins(C.pid), 'Ändern', async () => {
     const neu = newPin(a); try { user = await fb.changePin(secret($('#p0').value), secret(neu)); } catch (e) { throw /credential|password/.test(e?.code) ? { msg: 'Die bisherige PIN stimmt nicht.' } : e; } dlg.close(); note('PIN geändert');
   }); },
-  open: async () => { const o = !isOpen(); try { await fb.update('dartsConfig', 'main', { open: o }); conf = { ...conf, open: o }; note(o ? 'Neue Anmeldungen sind erlaubt' : 'Neue Anmeldungen sind gesperrt'); } catch { note('Das hat nicht geklappt. Sind die neuen Regeln eingetragen?'); } render(); },
+  open: async () => { const o = !isOpen(); try { await fb.update('dartsConfig', 'main', { open: o }); conf = { ...conf, open: o }; logA(o ? 'Neue Anmeldungen erlaubt' : 'Neue Anmeldungen gesperrt'); note(o ? 'Neue Anmeldungen sind erlaubt' : 'Neue Anmeldungen sind gesperrt'); } catch { note('Das hat nicht geklappt. Sind die neuen Regeln eingetragen?'); } render(); },
   unjoin: () => { const u = C.join.uid; if (J && !J.ready) fb.del('dartsJoin', u).catch(() => {}); dropJoin(); },
-  jnew: id => newCode(id)?.then(() => note('Neuer Code erstellt')), jno: async id => { try { await fb.unjoin(id); note('Anmeldung abgelehnt'); } catch { note('Ablehnen hat nicht geklappt.'); } },
-  jall: async () => { try { await Promise.all(openJoins().map(j => fb.unjoin(j.id))); note('Alle Anmeldungen abgelehnt'); } catch { note('Ablehnen hat nicht geklappt.'); } },
-  free: () => { const p = ed; ask('PIN entfernen?', `${p.name} wird abgemeldet. Wer diesen Nutzer danach wieder nutzen will, legt eine neue PIN fest und braucht einen Code von dir.`, 'PIN entfernen', async () => { try { await fb.set('dartsRoster', p.id, { uid: '', mail: '' }); note('PIN entfernt'); } catch { note('Das hat nicht geklappt.'); } }); },
+  jnew: id => newCode(id)?.then(() => note('Neuer Code erstellt')), jno: async id => { const j = joins.find(q => q.id === id); try { await fb.unjoin(id); logA('Anmeldung abgelehnt', j && joinName(j)); note('Anmeldung abgelehnt'); } catch { note('Ablehnen hat nicht geklappt.'); } },
+  jall: async () => { try { const l = openJoins(); await Promise.all(l.map(j => fb.unjoin(j.id))); logA('Alle Anmeldungen abgelehnt', l.map(joinName).join(', ')); note('Alle Anmeldungen abgelehnt'); } catch { note('Ablehnen hat nicht geklappt.'); } },
+  free: () => { const p = ed; ask('PIN entfernen?', `${p.name} wird abgemeldet. Wer diesen Nutzer danach wieder nutzen will, legt eine neue PIN fest und braucht einen Code von dir.`, 'PIN entfernen', async () => { try { await fb.set('dartsRoster', p.id, { uid: '', mail: '' }); logA('PIN entfernt', p.name); note('PIN entfernt'); } catch { note('Das hat nicht geklappt.'); } }); },
   imp: () => $('#impf').click()
 };
 document.addEventListener('click', e => { const b = e.target.closest('button'); if (!b || b.disabled) return; for (const k in b.dataset) if (ACT[k]) return ACT[k](b.dataset[k], b); });
