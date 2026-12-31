@@ -31,7 +31,9 @@ const later = ms => { clearTimeout(ft); ft = setTimeout(flush, ms); };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const typing = () => /INPUT|SELECT/.test(document.activeElement?.tagName || '');
 const okId = /^[a-z0-9]{6,24}$/, inUse = p => !!p?.uid;
-const canEdit = m => C.adm || (m.by === C.pid && (!m.done || Date.now() - m.t1 < 480000));
+/* Trainieren darf jeder nur für sich selbst: Trainings und Spiele mit nur einem Menschen gehören dem angemeldeten Nutzer. */
+const humans = l => l.filter(p => !p.bot), forOther = (mode, l) => { const h = humans(l); return M[mode].tr ? h.some(p => p.id !== C.pid) : h.length === 1 && h[0].id !== C.pid; };
+const canEdit = m => !forOther(m.mode, m.pl) && (C.adm || (m.by === C.pid && (!m.done || Date.now() - m.t1 < 480000)));
 const adminName = () => roster?.[conf?.admin]?.name || 'dem Admin';
 /* Fremde Daten prüfen: Außer in Namen (werden immer maskiert) sind keine HTML-Zeichen erlaubt. */
 const safe = (v, k) => typeof v === 'string' ? k === 'name' || !/[<>"'&`]/.test(v) : !v || typeof v !== 'object' || Object.entries(v).every(([a, b]) => !/[<>"'&`]/.test(a) && safe(b, a));
@@ -308,7 +310,7 @@ function render() {
 }
 const icon = m => { const t = M[m].ic; return `<svg viewBox="0 0 46 46" aria-hidden="true"><circle cx="23" cy="23" r="23" fill="${M[m].tr ? '#f4e8ca' : '#08271e'}"/><circle cx="23" cy="23" r="19.500" fill="none" stroke="${M[m].tr ? '#12814f' : '#d62b39'}" stroke-width="3"/><text x="23" y="23" dy=".36em" text-anchor="middle" font-family="Barlow Condensed,sans-serif" font-weight="700" font-size="${t.length > 3 ? 14 : 18}" fill="${M[m].tr ? '#0a1f18' : '#f4e8ca'}">${t}</text></svg>`; };
 function home() {
-  const op = mList().find(m => !m.done && m.by === C.pid), last = mList()[0];
+  const op = mList().find(m => !m.done && m.by === C.pid && canEdit(m)), last = mList()[0];
   const dots = last ? stateOf(last.id).darts.slice(-40).map(d => dot(d, 0, '#ffd84a', 1)).join('') : '';
   const li = tr => Object.keys(M).filter(k => !!M[k].tr === tr).map(k => `<button data-mode="${k}">${icon(k)}<span><b>${M[k].n}</b><span class="mut sm">${M[k].t}</span></span></button>`).join('');
   return `<div class="hero"><svg viewBox="${VB}" aria-hidden="true">${board()}${dots}</svg><h1>Game on</h1>${resets.length ? `<button class="red" data-go="pl" style="margin-bottom:10px;position:relative;z-index:2">${resets.length === 1 ? '1 PIN-Anfrage' : resets.length + ' PIN-Anfragen'} freigeben</button>` : ''}<div class="row wrap">${op ? `<button class="red" data-resume="${op.id}">Weiterspielen: ${esc(mName(op))}</button>` : ''}<button class="crm" data-mode="x01">Neues 501</button><button data-mode="free">Nur trainieren</button></div></div>
@@ -318,7 +320,7 @@ function home() {
 /* ---------- Spiel einrichten ---------- */
 function openSetup(mode) {
   const l = cfgS.last[mode] || {}, ps = (cfgS.last.pl || []).filter(p => p.bot || DB.players[p.id]);
-  su = { mode, o: { ...M[mode].o, ...l }, pl: ps.length ? ps.map(p => ({ id: p.id, bot: p.bot, name: p.name })) : [{ id: pList()[0].id }], bot: su?.bot || 50 }; go('setup');
+  su = { mode, o: { ...M[mode].o, ...l }, pl: ps.length && !M[mode].tr && !forOther(mode, ps) ? ps.map(p => ({ id: p.id, bot: p.bot, name: p.name })) : [{ id: C.pid }], bot: su?.bot || 50 }; go('setup');
 }
 const ownAvg = id => { const c = Date.now() - 30 * 864e5, l = mList().filter(m => m.mode === 'x01' && m.t0 > c && m.pl.some(p => p.id === id)).map(m => ({ S: stateOf(m.id), p: m.pl.findIndex(p => p.id === id) })); const s = E.x01Stats(l); return s.darts >= 30 ? s.avg : 0; };
 function setup() {
@@ -326,22 +328,21 @@ function setup() {
   const f = m.f.map(([k, n, v]) => `<div class="opt"><span>${n}</span><div class="chips">${v.map(([x, t]) => `<button data-opt="${k}" data-val='${JSON.stringify(x)}' aria-pressed="${su.o[k] === x}">${t}</button>`).join('')}${k === 'start' ? `<input id="cst" type="number" inputmode="numeric" min="2" max="9999" style="width:104px" placeholder="Eigene" aria-label="Eigene Startpunkte" value="${v.some(q => q[0] === su.o.start) ? '' : su.o.start}">` : ''}</div></div>`).join('');
   const tg = su.mode === 'precision' ? `<div class="opt row"><label class="gr">Zielfeld<select id="ts">${[...E.RING].sort((a, b) => b - a).concat(25).map(s => `<option value="${s}" ${su.o.ts === s ? 'selected' : ''}>${s === 25 ? 'Bull' : s}</option>`).join('')}</select></label><label class="gr">Ring<select id="tm">${[[3, 'Triple'], [2, 'Doppel'], [1, 'Single']].filter(q => su.o.ts !== 25 || q[0] < 3).map(([v, t]) => `<option value="${v}" ${su.o.tm === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div>` : '';
   return `<div class="row"><button class="ghost" data-go="home" aria-label="Zurück">‹</button><h1>${m.n}</h1></div><p class="mut" style="margin-top:8px">${m.t}.</p>
-  <section><h2>Wer spielt?</h2><div class="pick">${pList().map(p => `<button data-tog="${p.id}" aria-pressed="${su.pl.some(q => q.id === p.id)}">${av(p)}${esc(p.name)}</button>`).join('')}${C.adm ? '<button data-newp><span class="av" style="display:grid;place-content:center;font-size:26px">+</span>Neu</button>' : ''}</div></section>
-  <section><h2>Computergegner</h2><div class="row"><input id="bl" type="range" min="20" max="100" step="5" value="${su.bot}" aria-label="Spielstärke" style="accent-color:var(--red);padding:0"><b style="flex:none;width:92px" id="blt">Ø ca. ${su.bot}</b><button data-bot>Dazu</button></div>${hum ? `<button class="ghost" style="margin-top:8px;width:100%" data-ghost="${hum.id}">Gegen den eigenen Geist spielen</button><p class="mut sm" style="margin-top:6px">Der Geist wirft so stark wie ${esc(DB.players[hum.id]?.name)} in den letzten 30 Tagen.</p>` : ''}</section>
-  ${su.pl.length ? `<section><div class="row sp"><h2>Reihenfolge</h2>${su.pl.length > 1 ? '<button class="ghost" data-shuf>Auslosen</button>' : ''}</div><div class="ord">${su.pl.map((p, i) => { const q = who(p); return `<div class="row"><b class="n" style="font-size:24px;width:20px">${i + 1}</b>${av(q)}<span class="gr">${esc(q.name)}</span>${su.mode === 'x01' ? `<input type="number" inputmode="numeric" data-hc="${i}" min="2" max="9999" aria-label="Startpunkte ${esc(q.name)}" style="width:84px" placeholder="${su.o.start}" value="${p.start || ''}">` : ''}${i ? `<button class="ghost" data-up="${i}" aria-label="${esc(q.name)} nach oben">↑</button>` : ''}<button class="ghost" data-rm="${i}" aria-label="${esc(q.name)} entfernen">×</button></div>`; }).join('')}</div>${su.mode === 'x01' ? '<p class="mut sm" style="margin-top:8px">Die Zahl ist ein Handicap: Wer weniger Startpunkte hat, ist schneller fertig.</p>' : ''}</section>` : ''}
-  ${f || tg ? `<section><h2>Regeln</h2>${tg}${f}</section>` : ''}<button class="red go" data-start ${su.pl.length < (m.min || 1) ? 'disabled' : ''}>${su.pl.length < (m.min || 1) ? 'Mindestens ' + (m.min || 1) + ' Spieler' : 'Spiel starten'}</button>`;
+  ${m.tr ? `<section><div class="row">${av(who({ id: C.pid }))}<b>${esc(who({ id: C.pid }).name)} trainiert</b></div></section>` : `<section><h2>Wer spielt?</h2><div class="pick">${pList().map(p => `<button data-tog="${p.id}" aria-pressed="${su.pl.some(q => q.id === p.id)}">${av(p)}${esc(p.name)}</button>`).join('')}${C.adm ? '<button data-newp><span class="av" style="display:grid;place-content:center;font-size:26px">+</span>Neu</button>' : ''}</div></section>
+  <section><h2>Computergegner</h2><div class="row"><input id="bl" type="range" min="20" max="100" step="5" value="${su.bot}" aria-label="Spielstärke" style="accent-color:var(--red);padding:0"><b style="flex:none;width:92px" id="blt">Ø ca. ${su.bot}</b><button data-bot>Dazu</button></div>${hum ? `<button class="ghost" style="margin-top:8px;width:100%" data-ghost="${hum.id}">Gegen den eigenen Geist spielen</button><p class="mut sm" style="margin-top:6px">Der Geist wirft so stark wie ${esc(DB.players[hum.id]?.name)} in den letzten 30 Tagen.</p>` : ''}</section>`}
+  ${su.pl.length && !m.tr ? `<section><div class="row sp"><h2>Reihenfolge</h2>${su.pl.length > 1 ? '<button class="ghost" data-shuf>Auslosen</button>' : ''}</div><div class="ord">${su.pl.map((p, i) => { const q = who(p); return `<div class="row"><b class="n" style="font-size:24px;width:20px">${i + 1}</b>${av(q)}<span class="gr">${esc(q.name)}</span>${su.mode === 'x01' ? `<input type="number" inputmode="numeric" data-hc="${i}" min="2" max="9999" aria-label="Startpunkte ${esc(q.name)}" style="width:84px" placeholder="${su.o.start}" value="${p.start || ''}">` : ''}${i ? `<button class="ghost" data-up="${i}" aria-label="${esc(q.name)} nach oben">↑</button>` : ''}<button class="ghost" data-rm="${i}" aria-label="${esc(q.name)} entfernen">×</button></div>`; }).join('')}</div>${su.mode === 'x01' ? '<p class="mut sm" style="margin-top:8px">Die Zahl ist ein Handicap: Wer weniger Startpunkte hat, ist schneller fertig.</p>' : ''}</section>` : ''}
+  ${f || tg ? `<section><h2>Regeln</h2>${tg}${f}</section>` : ''}<button class="red go" data-start ${su.pl.length < (m.min || 1) || forOther(su.mode, su.pl) ? 'disabled' : ''}>${su.pl.length < (m.min || 1) ? 'Mindestens ' + (m.min || 1) + ' Spieler' : forOther(su.mode, su.pl) ? 'Allein spielst du nur für dich selbst' : m.tr ? 'Training starten' : 'Spiel starten'}</button>`;
 }
 function start() {
   const o = { ...su.o }; if (su.mode === 'killer') { const r = [...E.RING].sort(() => Math.random() - .5); o.nums = su.pl.map((_, i) => r[i % 20]); }
-  cfgS.last[su.mode] = { ...su.o }; cfgS.last.pl = su.pl.map(p => ({ id: p.id, bot: p.bot || 0, name: p.name || '' })); saveS();
+  cfgS.last[su.mode] = { ...su.o }; if (!M[su.mode].tr) cfgS.last.pl = su.pl.map(p => ({ id: p.id, bot: p.bot || 0, name: p.name || '' })); saveS();
   newGame({ mode: su.mode, o, pl: su.pl.map(p => { const w = who(p), r = { id: p.id, name: w.name, col: w.col || '' }; if (p.bot) r.bot = p.bot; if (p.start && su.mode === 'x01') r.start = p.start; return r; }) });
 }
-function freeGo(id) { const p = who({ id }); newGame({ mode: 'free', o: {}, pl: [{ id, name: p.name, col: p.col || '' }] }); }
-function freeStart() {
-  const l = pList(); if (l.length === 1) return freeGo(l[0].id);
-  dlg.innerHTML = `<h2>Wer trainiert?</h2><div class="pick" style="margin:14px 0">${l.map(p => `<button data-freep="${p.id}">${av(p)}${esc(p.name)}</button>`).join('')}</div><button class="ghost" style="width:100%" data-close>Abbrechen</button>`; dlg.showModal();
-}
-function newGame(c) { const id = uid(); put('matches', id, { ...c, id, t0: Date.now(), t1: Date.now(), done: false, d: '' }); openGame(id); }
+const mePl = () => { const p = who({ id: C.pid }); return { id: C.pid, name: p.name, col: p.col || '' }; };
+const freeStart = () => newGame({ mode: 'free', o: {}, pl: [mePl()] });
+function newGame(c) {
+  if (M[c.mode].tr) c.pl = [mePl()]; else if (forOther(c.mode, c.pl)) c.pl = c.pl.map(p => p.bot ? p : mePl());
+  const id = uid(); put('matches', id, { ...c, id, t0: Date.now(), t1: Date.now(), done: false, d: '' }); openGame(id); }
 
 /* ================= Spielbildschirm ================= */
 let bt = 0;
@@ -638,7 +639,7 @@ async function imp(f) {
 
 /* ================= Klicks ================= */
 const ACT = {
-  go: k => go(k), mode: k => k === 'free' ? freeStart() : openSetup(k), resume: id => { const c = DB.matches[id]; if (c.mode === 'free') c.done = false; openGame(id); }, freep: id => { dlg.close(); freeGo(id); }, fin: () => { if (!G.c.d) return ACT.leave(); clearTimeout(bt); G.c.done = true; G.c.t1 = Date.now(); put('matches', G.id, G.c); resId = G.id; resP = 0; go('res'); }, hv: k => { hv = k; document.querySelectorAll('[data-hv]').forEach(b => b.setAttribute('aria-pressed', b.dataset.hv === k)); hitDraw(); }, cat: k => { A.cat = k; A.mode = 'all'; if (k === 'train' && (A.scope === 'leg' || A.scope === 'set')) A.scope = 'match'; render(); }, res: id => { resId = id; resP = Math.max(0, DB.matches[id].w || 0); go('res'); },
+  go: k => go(k), mode: k => k === 'free' ? freeStart() : openSetup(k), resume: id => { const c = DB.matches[id]; if (c.mode === 'free') c.done = false; openGame(id); }, fin: () => { if (!G.c.d) return ACT.leave(); clearTimeout(bt); G.c.done = true; G.c.t1 = Date.now(); put('matches', G.id, G.c); resId = G.id; resP = 0; go('res'); }, hv: k => { hv = k; document.querySelectorAll('[data-hv]').forEach(b => b.setAttribute('aria-pressed', b.dataset.hv === k)); hitDraw(); }, cat: k => { A.cat = k; A.mode = 'all'; if (k === 'train' && (A.scope === 'leg' || A.scope === 'set')) A.scope = 'match'; render(); }, res: id => { resId = id; resP = Math.max(0, DB.matches[id].w || 0); go('res'); },
   opt: (k, b) => { su.o[k] = JSON.parse(b.dataset.val); render(); },
   tog: id => { const i = su.pl.findIndex(p => p.id === id); i < 0 ? su.pl.push({ id }) : su.pl.splice(i, 1); render(); },
   newp: () => editP(), edit: id => { if (C.adm || id === C.pid) editP(id); }, bot: () => { su.pl.push({ id: 'bot' + su.pl.length + Math.random().toString(36).slice(2, 5), name: 'Bot ' + su.bot, bot: su.bot }); render(); },
