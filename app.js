@@ -5,13 +5,101 @@ const f1 = n => (Math.round(n * 10) / 10).toFixed(1).replace('.', ','), pc = n =
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const L = E.label;
 
-/* ================= Speicher: nur im Browser dieses Geräts ================= */
+/* ================= Speicher: sofort im Browser, mit Konto zusätzlich online ================= */
 const DB = { players: {}, matches: {} };
-let cfgS = { caller: true, lang: 'en', sound: true, wide: true, input: 'board', last: {} }, sync = 'ok', loading = false;
+let cfgS = { caller: true, lang: 'en', sound: true, wide: true, input: 'board', last: {} }, full = false;
 try { const c = JSON.parse(localStorage.getItem('wl1') || '{}'); Object.assign(DB.players, c.players); Object.assign(DB.matches, c.matches); Object.assign(cfgS, JSON.parse(localStorage.getItem('wl1s') || '{}')); } catch {}
-const local = () => { try { localStorage.setItem('wl1', JSON.stringify(DB)); sync = 'ok'; } catch { sync = 'voll'; note('Speicher voll: Das konnte nicht gespeichert werden.'); } };
+const local = () => { try { localStorage.setItem('wl1', JSON.stringify(DB)); full = false; } catch { full = true; note('Speicher voll: Das konnte nicht gespeichert werden.'); } };
 const saveS = () => { try { localStorage.setItem('wl1s', JSON.stringify(cfgS)); } catch {} };
-function put(kind, id, val) { if (val) DB[kind][id] = val; else delete DB[kind][id]; local(); }
+function put(kind, id, val) { if (val) DB[kind][id] = val; else delete DB[kind][id]; local(); if (C.uid) { mark(kind + '/' + id); saveC(); later(2500); } }
+
+/* ================= Online-Speicherung (Firebase, dasselbe Projekt wie Vorratsmaster) =================
+   Alles liegt unter users/{uid}/darts/{players_ID | matches_ID} als { v: JSON oder null (gelöscht), u: Serverzeit }.
+   Geladen wird nur, was seit dem letzten Abgleich neu ist. C.dirty merkt sich, was noch hochgeladen werden muss. */
+const CFG = { apiKey: 'AIzaSyD1VGUBvS3QiCmi8G-uXzCM6vtAXhfibAM', authDomain: 'vorratsmasteclaude.firebaseapp.com', projectId: 'vorratsmasteclaude', storageBucket: 'vorratsmasteclaude.firebasestorage.app', messagingSenderId: '212471932839', appId: '1:212471932839:web:4240770aa0bae180c03882' };
+let C = { uid: null, mail: '', last: 0, dirty: {} }, fb = null, user = null, unsub = null, net = 'warten', ft = 0, flushing = false, known = new Map();
+try { C = { ...C, ...JSON.parse(localStorage.getItem('wl1c') || '{}') }; } catch {}
+const saveC = () => { try { localStorage.setItem('wl1c', JSON.stringify(C)); } catch {} };
+const mark = k => { C.dirty[k] = Date.now() + Math.random(); };
+const later = ms => { clearTimeout(ft); ft = setTimeout(flush, ms); };
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const typing = () => /INPUT|SELECT/.test(document.activeElement?.tagName || '');
+function status() {
+  if (!C.uid) return 'Noch nicht eingeschaltet. Deine Spiele liegen nur auf diesem Gerät.';
+  if (fb && !user) return 'Du bist abgemeldet. Neue Spiele bleiben auf diesem Gerät, bis du dich wieder anmeldest.';
+  if (net === 'recht') return 'Firebase lehnt den Zugriff ab. Prüfe die Regeln in Firestore. Deine Spiele bleiben auf diesem Gerät.';
+  const n = Object.keys(C.dirty).length;
+  if (net === 'ok' && !n && !C.neu) return `Alles online gesichert (${C.mail}).`;
+  return navigator.onLine === false ? `Kein Internet. ${n ? 'Neue Einträge werden später hochgeladen.' : 'Der Abgleich läuft weiter, sobald du online bist.'}` : net === 'fehler' ? 'Der Abgleich klappt gerade nicht und wird wiederholt. Deine Spiele sind auf diesem Gerät gespeichert.' : 'Wird abgeglichen …';
+}
+const showStatus = () => { const e = $('#cst2'); if (e) e.textContent = status(); };
+const redraw = () => { showStatus(); if (view !== 'game' && !dlg.open && !typing()) render(); };
+const netErr = e => { net = e?.code === 'permission-denied' ? 'recht' : 'fehler'; showStatus(); };
+async function cloud() {
+  if (fb) return fb;
+  fb = (await import('./fb.js')).start(CFG);
+  await new Promise(ok => fb.onUser(u => { user = u; if (u && u.uid === C.uid) listen(); else { unsub?.(); unsub = null; } redraw(); ok(); }));
+  return fb;
+}
+function listen() {
+  unsub?.(); known = new Map(); net = 'warten';
+  unsub = fb.listen(C.uid, Math.max(0, C.last - 60000), take, e => { unsub = null; netErr(e); });
+}
+function take(docs, cached) {
+  if (cached) return;
+  let ch = false; const seen = new Set();
+  for (const d of docs) {
+    if (d.pending || known.get(d.id) === d.u) continue;
+    const i = d.id.indexOf('_'), kind = d.id.slice(0, i), id = d.id.slice(i + 1), k = kind + '/' + id; if (!DB[kind]) continue;
+    let v; try { v = d.v ? JSON.parse(d.v) : null; } catch { continue; }
+    if (kind === 'matches' && v && !M[v.mode]) continue;
+    const mine = DB[kind][id];
+    if (C.neu) { seen.add(k); if (mine && (!v || (kind === 'matches' && mine.d.length > v.d.length))) { mark(k); continue; } }
+    else if (C.dirty[k]) continue;
+    known.set(d.id, d.u); C.last = Math.max(C.last, d.u);
+    if (v ? !same(v, mine) : mine) { if (v) DB[kind][id] = v; else delete DB[kind][id]; ch = true; }
+  }
+  if (C.neu) { for (const kind of ['players', 'matches']) for (const id of Object.keys(DB[kind])) if (!seen.has(kind + '/' + id)) mark(kind + '/' + id); delete C.neu; }
+  net = 'ok'; if (ch) local(); saveC(); if (Object.keys(C.dirty).length) later(300);
+  if (ch && view === 'game') { const m = DB.matches[G.id]; if (m && m.d !== G.c.d && !G.S.visit.length) openGame(G.id); }
+  if (ch) redraw(); else showStatus();
+}
+async function flush() {
+  if (flushing || !fb || !user || user.uid !== C.uid || C.neu) return;
+  flushing = true; const uid = C.uid; let bad = false;
+  try { for (const k of Object.keys(C.dirty)) {
+    const m = C.dirty[k], [kind, id] = k.split('/'), v = DB[kind][id];
+    await fb.write(uid, kind + '_' + id, v ? JSON.stringify(v) : null);
+    if (C.uid !== uid) break; if (C.dirty[k] === m) delete C.dirty[k]; net = 'ok'; saveC();
+  } } catch (e) { bad = true; netErr(e); }
+  flushing = false; showStatus(); if (Object.keys(C.dirty).length) later(bad ? 30000 : 2500);
+}
+function link(u) {
+  user = u; const on = () => { saveC(); if (dlg.open) dlg.close(); listen(); if (view === 'game') go('home'); else render(); };
+  if (C.uid && C.uid !== u.uid) return ask('Anderes Konto', `Auf diesem Gerät liegen Spiele von ${C.mail}. Sie werden hier entfernt und durch die Spiele von ${u.mail} ersetzt.${Object.keys(C.dirty).length ? ' Achtung: Noch nicht alles davon ist hochgeladen und ginge verloren.' : ' Online bleiben sie erhalten.'}`, 'Wechseln', () => { DB.players = {}; DB.matches = {}; C = { uid: u.uid, mail: u.mail, last: 0, dirty: {} }; local(); on(); });
+  if (!C.uid) C = { uid: u.uid, mail: u.mail, last: 0, dirty: {}, neu: 1 };
+  on();
+}
+async function account() {
+  dlg.innerHTML = '<p>Einen Moment …</p>'; if (!dlg.open) dlg.showModal();
+  try { await cloud(); } catch { dlg.close(); return note('Dafür brauchst du Internet.'); }
+  if (!dlg.open) return;
+  const off = '<button class="ghost gr" data-close>Schließen</button>';
+  if (user) {
+    dlg.innerHTML = `<h2>Online speichern</h2><p class="mut" style="margin:8px 0 18px">Angemeldet als ${esc(user.mail)}. ${user.uid === C.uid ? 'Beim Abmelden bleiben deine Spiele auf diesem Gerät. Du wirst dann auch in Vorratsmaster abgemeldet.' : 'Das ist dein Konto aus Vorratsmaster. Du kannst es auch für deine Spiele nutzen.'}</p><div class="row">${user.uid === C.uid ? '' : '<button class="red gr" id="lk">Dieses Konto nutzen</button>'}${off}</div><button class="ghost" id="lo" style="width:100%;margin-top:8px">Abmelden</button>`;
+    if ($('#lk')) $('#lk').onclick = () => link(user);
+    $('#lo').onclick = async () => { try { await fb.logout(); } catch {} dlg.close(); redraw(); }; return;
+  }
+  dlg.innerHTML = `<h2>Online speichern</h2><p class="mut" style="margin:8px 0 14px">Nimm dieselbe E-Mail und dasselbe Passwort wie in Vorratsmaster oder leg ein neues Konto an.</p><form id="af"><label for="am" class="sm mut">E-Mail</label><input id="am" type="email" autocomplete="username" required><label for="ap" class="sm mut" style="display:block;margin-top:10px">Passwort</label><input id="ap" type="password" autocomplete="current-password" minlength="6" required><p id="ae" role="alert" style="color:var(--yl);margin:10px 0"></p><div class="row"><button class="red gr">Anmelden</button>${off.replace('<button', '<button type="button"')}</div></form><div class="row" style="margin-top:8px"><button class="ghost gr" id="an">Neues Konto</button><button class="ghost gr" id="av">Passwort vergessen</button></div>`;
+  const T = { 'auth/invalid-credential': 'E-Mail oder Passwort stimmt nicht.', 'auth/wrong-password': 'E-Mail oder Passwort stimmt nicht.', 'auth/user-not-found': 'Dieses Konto gibt es nicht.', 'auth/email-already-in-use': 'Dieses Konto gibt es schon. Tippe auf „Anmelden“.', 'auth/weak-password': 'Das Passwort braucht mindestens 6 Zeichen.', 'auth/invalid-email': 'Diese E-Mail-Adresse ist ungültig.', 'auth/too-many-requests': 'Zu viele Versuche. Warte ein paar Minuten.', 'auth/network-request-failed': 'Keine Verbindung zum Internet.', 'auth/operation-not-allowed': 'Neue Konten sind in Firebase gerade ausgeschaltet.', 'auth/admin-restricted-operation': 'Neue Konten sind in Firebase gerade ausgeschaltet.' };
+  const say2 = t => { if ($('#ae')) $('#ae').textContent = t; }, fail = e => say2(T[e.code] || 'Das hat nicht geklappt (' + (e.code || 'unbekannt') + ').');
+  const run = async f => { if (!$('#af').reportValidity()) return; say2('Einen Moment …'); try { const u = await f($('#am').value.trim(), $('#ap').value); link(u); } catch (e) { fail(e); } };
+  $('#af').onsubmit = e => { e.preventDefault(); run(fb.login); }; $('#an').onclick = () => run(fb.register);
+  $('#av').onclick = async () => { const m = $('#am').value.trim(); if (!m) return say2('Trag zuerst deine E-Mail ein.'); try { await fb.reset(m); say2('Wenn es das Konto gibt, kommt gleich eine E-Mail zum Zurücksetzen. Schau auch im Spam nach.'); } catch (e) { fail(e); } };
+}
+const again = () => { if (!C.uid) return; if (!fb) cloud().catch(() => {}); else if (user?.uid === C.uid) { if (!unsub) listen(); flush(); } showStatus(); };
+addEventListener('online', again); addEventListener('offline', showStatus);
+document.addEventListener('visibilitychange', () => document.hidden ? flush() : again());
 const cache = {};
 function stateOf(id) { const m = DB.matches[id], c = cache[id]; if (c && c.d === m.d) return c.S; const S = E.replay(m); cache[id] = { d: m.d, S }; return S; }
 const mList = () => Object.values(DB.matches).sort((a, b) => b.t0 - a.t0), pList = () => Object.values(DB.players).sort((a, b) => a.t - b.t);
@@ -102,7 +190,6 @@ const nav = () => `<nav>${NAV.map(([k, n, i]) => `<button data-go="${k}" ${view 
 function note(t) { $('#note')?.remove(); const d = document.createElement('div'); d.id = 'note'; d.setAttribute('role', 'status'); d.textContent = t; document.body.append(d); setTimeout(() => d.remove(), 3200); }
 function go(v) { view = v; render(); app.scrollIntoView(); scrollTo(0, 0); }
 function render() {
-  if (loading && !pList().length) return;
   if (view === 'game') return drawGame();
   if (!pList().length) return welcome();
   app.innerHTML = `<main>${{ home, setup, ana, hist, pl: players, res: result }[view]()}</main>` + nav();
@@ -110,7 +197,7 @@ function render() {
 }
 function welcome() {
   app.innerHTML = `<main><div class="hero" style="min-height:430px"><svg viewBox="${VB}">${board()}</svg><h1>Wer steht an der Wurflinie?</h1></div>
-  <section><p class="mut">Leg den ersten Spieler an. Weitere Spieler, Fotos und Figuren gehen danach unter „Spieler“.</p><form id="wf" class="row" style="margin-top:14px"><input id="wn" maxlength="18" placeholder="Dein Name" aria-label="Dein Name" required><button class="red">Los</button></form><p class="mut" style="margin:22px 0 10px">Du hast schon eine Sicherung aus der App?</p><button class="ghost" data-imp>Sicherung einlesen</button><input type="file" id="impf" accept=".json,application/json" hidden></section></main>`;
+  <section><p class="mut">Leg den ersten Spieler an. Weitere Spieler, Fotos und Figuren gehen danach unter „Spieler“.</p><form id="wf" class="row" style="margin-top:14px"><input id="wn" maxlength="18" placeholder="Dein Name" aria-label="Dein Name" required><button class="red">Los</button></form><p class="mut" style="margin:22px 0 10px">Du hast schon Spiele in der App?</p><div class="row wrap"><button class="ghost" data-acc>Mit Konto anmelden</button><button class="ghost" data-imp>Sicherung einlesen</button></div><input type="file" id="impf" accept=".json,application/json" hidden></section></main>`;
   $('#wf').onsubmit = e => { e.preventDefault(); const n = $('#wn').value.trim(); if (!n) return; const id = uid(); put('players', id, { id, name: n, av: 'fuchs', col: COL[0], fav: 0, t: Date.now() }); editP(id); };
 }
 const icon = m => { const t = M[m].ic; return `<svg viewBox="0 0 46 46" aria-hidden="true"><circle cx="23" cy="23" r="23" fill="${M[m].tr ? '#f4e8ca' : '#08271e'}"/><circle cx="23" cy="23" r="19.500" fill="none" stroke="${M[m].tr ? '#12814f' : '#d62b39'}" stroke-width="3"/><text x="23" y="23" dy=".36em" text-anchor="middle" font-family="Barlow Condensed,sans-serif" font-weight="700" font-size="${t.length > 3 ? 14 : 18}" fill="${M[m].tr ? '#0a1f18' : '#f4e8ca'}">${t}</text></svg>`; };
@@ -406,10 +493,11 @@ let rz = 0; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout
 /* ================= Spieler & Einstellungen ================= */
 function players() {
   const sw = (k, t) => `<label class="sw">${t}<input type="checkbox" id="s-${k}" data-set="${k}" ${cfgS[k] ? 'checked' : ''}></label>`;
-  const S = { ok: 'Alles gespeichert, aber nur auf diesem Gerät. Erstelle ab und zu eine Sicherung: Löschst du die Browserdaten, sind sonst auch deine Spiele weg.', voll: 'Der Speicher ist voll. Erstelle eine Sicherung und lösche alte Spiele im Verlauf.' }[sync];
+  const S = full ? 'Der Speicher ist voll. Erstelle eine Sicherung und lösche alte Spiele im Verlauf.' : 'Zusätzlich kannst du alles als Datei sichern oder eine frühere Sicherung einlesen.';
   return `<div class="row sp"><h1>Spieler</h1><button class="red" data-newp>Neuer Spieler</button></div><div class="pcs" style="margin-top:14px">${pList().map(p => { const s = E.x01Stats(collect(p.id, 'all', 'x01', 'all')), w = mList().filter(m => m.done && m.pl.length > 1 && m.pl[m.w]?.id === p.id).length; return `<button data-edit="${p.id}">${av(p)}<span class="gr"><b class="n" style="font-size:25px">${esc(p.name)}</b><br><span class="mut sm">${s.darts ? `Ø ${f1(s.avg)} · ` : ''}${w} ${w === 1 ? 'Sieg' : 'Siege'}${s.b['180'] ? ` · ${s.b['180']}× 180` : ''}</span></span><span class="mut sm">Ändern</span></button>`; }).join('')}</div>
   <section><h2>Einstellungen</h2>${sw('caller', 'Ansager liest Punkte vor')}<label class="sw">Sprache des Ansagers<select id="s-lang" data-set="lang"><option value="en">Englisch</option><option value="de" ${cfgS.lang === 'de' ? 'selected' : ''}>Deutsch</option></select></label>${sw('sound', 'Geräusch beim Einschlag')}${sw('wide', 'Doppel- und Triple-Ringe zum Tippen breiter zeichnen')}</section>
-  <section><h2>Deine Daten</h2><p class="mut">${S}</p><div class="row wrap" style="margin-top:12px"><button data-exp="json">Sicherung erstellen</button><button data-exp="csv">Alle Würfe als Tabelle (CSV)</button><button class="ghost" data-imp>Sicherung einlesen</button><input type="file" id="impf" accept=".json,application/json" hidden></div></section>`;
+  <section><h2>Online speichern</h2><p class="mut" id="cst2" role="status">${esc(status())}</p><button class="${C.uid ? 'ghost' : 'red'}" data-acc style="margin-top:12px">${!C.uid ? 'Einschalten' : fb && !user ? 'Anmelden' : 'Konto'}</button></section>
+  <section><h2>Sicherungsdatei</h2><p class="mut">${S}</p><div class="row wrap" style="margin-top:12px"><button data-exp="json">Sicherung erstellen</button><button data-exp="csv">Alle Würfe als Tabelle (CSV)</button><button class="ghost" data-imp>Sicherung einlesen</button><input type="file" id="impf" accept=".json,application/json" hidden></div></section>`;
 }
 let ed = null;
 function editP(id) { ed = id ? { ...DB.players[id] } : { id: uid(), name: '', av: Object.keys(AV)[pList().length % 12], col: COL[pList().length % 8], fav: 0, t: Date.now(), neu: 1 }; drawEd(); if (!dlg.open) dlg.showModal(); }
@@ -465,7 +553,7 @@ const ACT = {
   close: () => dlg.close(), ph: () => $('#phf').click(), phx: () => { keep(); delete ed.photo; drawEd(); }, fig: k => { keep(); ed.av = k; delete ed.photo; drawEd(); }, col: k => { keep(); ed.col = k; drawEd(); },
   esave: () => { keep(); ed.name = ed.name.trim(); if (!ed.name) { note('Bitte gib einen Namen ein.'); return $('#en').focus(); } const nw = ed.neu; delete ed.neu; put('players', ed.id, ed); dlg.close(); if (nw && view === 'setup') su.pl.push({ id: ed.id }); render(); },
   edel: () => { const id = ed.id; ask('Spieler löschen?', 'Die gespielten Spiele bleiben im Verlauf, die Analyse des Spielers verschwindet.', 'Löschen', () => { put('players', id, null); if (su) su.pl = su.pl.filter(p => p.id !== id); render(); }); },
-  exp, imp: () => $('#impf').click()
+  exp, acc: () => account(), imp: () => $('#impf').click()
 };
 document.addEventListener('click', e => { const b = e.target.closest('button'); if (!b || b.disabled) return; for (const k in b.dataset) if (ACT[k]) return ACT[k](b.dataset[k], b); });
 document.addEventListener('change', e => {
@@ -480,6 +568,7 @@ document.addEventListener('input', e => { if (e.target.id === 'bl') { su.bot = +
 
 /* ================= Start ================= */
 render();
+if (C.uid) cloud().catch(() => {});
 navigator.storage?.persist?.().catch(() => {});
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
