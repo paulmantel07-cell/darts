@@ -6,11 +6,12 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const L = E.label;
 
 /* ================= Speicher: sofort im Browser, mit Konto zusätzlich online ================= */
+let DV = 0;
 const DB = { players: {}, matches: {}, votes: {}, tours: {} }, KINDS = Object.keys(DB);
 const wipe = () => { for (const k of KINDS) DB[k] = {}; };
 let cfgS = { caller: true, lang: 'en', sound: true, wide: true, input: 'board', last: {} }, full = false;
 try { const c = JSON.parse(localStorage.getItem('wl1') || '{}'); for (const k of KINDS) Object.assign(DB[k], c[k]); Object.assign(cfgS, JSON.parse(localStorage.getItem('wl1s') || '{}')); } catch {}
-const local = () => { try { localStorage.setItem('wl1', JSON.stringify(DB)); full = false; } catch { full = true; note('Speicher voll: Das konnte nicht gespeichert werden.'); } };
+const local = () => { try { DV++; localStorage.setItem('wl1', JSON.stringify(DB)); full = false; } catch { full = true; note('Speicher voll: Das konnte nicht gespeichert werden.'); } };
 const saveS = () => { try { localStorage.setItem('wl1s', JSON.stringify(cfgS)); } catch {} };
 function put(kind, id, val) {
   if (kind === 'matches' && val && !val.by) val.by = C.pid;
@@ -434,7 +435,7 @@ function render() {
   if (!C.pid) return gate();
   if (view === 'adm' && !C.adm) view = 'home';
   if (!pList().length) { app.innerHTML = '<main><h1>Wurflinie</h1><p class="mut" role="status">Spieler und Spiele werden geladen …</p></main>'; return; }
-  app.innerHTML = `<main>${{ home, setup, ana, hist, pl: players, res: result, adm: admin, tours, tnew: tourNew, tour }[view]()}</main>` + nav();
+  app.innerHTML = `<main>${{ home, setup, ana, hist, pl: players, res: result, adm: admin, tours, tnew: tourNew, tour, abz: badges_ }[view]()}</main>` + nav();
   if (view === 'ana') anaDraw(); if (view === 'res') resDraw();
 }
 const icon = m => { const t = M[m].ic; return `<svg viewBox="0 0 46 46" aria-hidden="true"><circle cx="23" cy="23" r="23" fill="${M[m].tr ? '#f4e8ca' : '#08271e'}"/><circle cx="23" cy="23" r="19.500" fill="none" stroke="${M[m].tr ? '#12814f' : '#d62b39'}" stroke-width="3"/><text x="23" y="23" dy=".36em" text-anchor="middle" font-family="Barlow Condensed,sans-serif" font-weight="700" font-size="${t.length > 3 ? 14 : 18}" fill="${M[m].tr ? '#0a1f18' : '#f4e8ca'}">${t}</text></svg>`; };
@@ -443,6 +444,7 @@ function home() {
   const dots = last ? stateOf(last.id).darts.slice(-40).map(d => dot(d, 0, '#ffd84a', 1)).join('') : '';
   const li = tr => Object.keys(M).filter(k => !!M[k].tr === tr).map(k => `<button data-mode="${k}">${icon(k)}<span><b>${M[k].n}</b><span class="mut sm">${M[k].t}</span></span></button>`).join('');
   return `<div class="hero"><svg viewBox="${VB}" aria-hidden="true">${board()}${dots}</svg><h1>Game on</h1>${C.adm && (locked() || strange().length) ? `<button class="red" data-go="adm" style="margin-bottom:10px;position:relative;z-index:2">${locked() ? 'Notfall-Sperre ist aktiv' : 'Achtung: Weiterer Admin angemeldet'}</button>` : ''}${C.adm && openJoins().length ? `<button class="red" data-go="adm" style="margin-bottom:10px;position:relative;z-index:2">${openJoins().length === 1 ? 'Neue Anmeldung: Code ansehen' : openJoins().length + ' neue Anmeldungen'}</button>` : ''}${resets.length ? `<button class="red" data-go="pl" style="margin-bottom:10px;position:relative;z-index:2">${resets.length === 1 ? '1 PIN-Anfrage' : resets.length + ' PIN-Anfragen'} freigeben</button>` : ''}${toConfirm().length ? `<button class="red" data-hk="duel" data-goh style="margin-bottom:10px;position:relative;z-index:2">${toConfirm().length === 1 ? '1 Spiel bestätigen' : toConfirm().length + ' Spiele bestätigen'}</button>` : ''}<div class="row wrap">${op ? `<button class="red" data-resume="${op.id}">Weiterspielen: ${esc(mName(op))}</button>` : ''}<button class="crm" data-mode="x01">Neues 501</button><button data-mode="free">Nur trainieren</button></div></div>
+  ${lvHome()}
   ${tourHome()}
   <section><h2>Spiele</h2><div class="modes">${li(false)}</div></section><section><h2>Training</h2><div class="modes">${li(true)}</div></section>`;
 }
@@ -591,7 +593,7 @@ function result() {
   return `<div class="row"><button class="ghost" data-go="hist" aria-label="Zum Verlauf">‹</button><span class="mut">${esc(mName(c))} · ${dt(c.t0)}, ${hm(c.t0)}</span></div>
   <div class="row" style="margin:18px 0;gap:16px">${w ? `<div style="zoom:1.9">${av(w)}</div>` : ''}<h1>${fr ? 'Training von ' + esc(w.name) : w ? esc(w.name) + (c.pl.length > 1 ? ' gewinnt' : ' hat es geschafft') : c.done ? 'Unentschieden' : 'Noch nicht fertig'}</h1></div>
   <div class="row wrap">${c.tn && DB.tours[c.tn.id] ? `<button class="red" data-tid="${c.tn.id}">Zum Turnier</button>` : ''}${c.done && c.tn ? '' : c.done ? `<button class="red" data-again="${c.id}">${fr ? 'Neues Training' : 'Revanche'}</button>${fr && canEdit(c) ? `<button data-resume="${c.id}">Weiter trainieren</button>` : ''}` : canEdit(c) ? `<button class="red" data-resume="${c.id}">Weiterspielen</button>` : ''}${c.pl.some(p => DB.players[p.id]) ? `<button class="crm" data-mana="${c.id}">Genau analysieren</button>` : ''}${c.done && !fr && canEdit(c) && mList()[0]?.id === c.id ? `<button class="ghost" data-undoend="${c.id}">Letzten Dart zurücknehmen</button>` : ''}</div>
-  ${voteInfo(c)}
+  ${gained(c)}${voteInfo(c)}
   <div class="split" style="margin-top:26px"><div><div class="chips" style="margin-bottom:10px">${c.pl.map((p, i) => `<button data-resp="${i}" aria-pressed="${resP === i}">${esc(who(p).name)}</button>`).join('')}</div>${hitView()}</div><div>${cmpTable(S, c)}${S.legs.length > 1 ? `<h3 style="margin:22px 0 8px">Legs</h3>${S.legs.map((l, i) => `<div class="row sp" style="padding:6px 0;border-bottom:1px solid var(--ln)"><span class="mut sm">${S.o.sets > 1 ? 'Satz ' + l.set + ', ' : ''}Leg ${i + 1}</span><span>${esc(who(c.pl[l.p]).name)} mit ${l.darts[l.p]} Darts</span></div>`).join('')}` : ''}</div></div>
   ${C.adm ? `<button class="ghost" style="margin-top:28px" data-delm="${c.id}">Spiel löschen</button>` : ''}`;
 }
@@ -716,7 +718,7 @@ function tour() {
 }
 const tourHome = () => { const a = tList().filter(t => !tourState(t).done); return `<section><h2>Turnier</h2>${a.slice(0, 3).map(tourRow).join('')}<div class="row wrap" style="margin-top:12px"><button data-tnew>Neues Turnier</button>${tList().length ? '<button class="ghost" data-go="tours">Alle Turniere</button>' : ''}</div></section>`; };
 const TACT = {
-  tid: id => { TI = id; go('tour'); }, tnew: () => { su = { kind: 'ko', mode: 'x01', o: { ...M.x01.o, legs: 2 }, pl: [{ id: C.pid }], bot: 50, name: 'Turnier vom ' + new Date().toLocaleDateString('de-DE', { day: 'numeric', month: 'long' }) }; go('tnew'); },
+  abz: id => { abzP = id; if (view === 'abz') render(); else go('abz'); }, tid: id => { TI = id; go('tour'); }, tnew: () => { su = { kind: 'ko', mode: 'x01', o: { ...M.x01.o, legs: 2 }, pl: [{ id: C.pid }], bot: 50, name: 'Turnier vom ' + new Date().toLocaleDateString('de-DE', { day: 'numeric', month: 'long' }) }; go('tnew'); },
   tkind: k => { su.kind = k; render(); }, tmode: k => { su.mode = k; su.o = { ...M[k].o, legs: 2 }; render(); },
   tmake: () => {
     const name = ($('#tn').value.trim() || su.name || 'Turnier').slice(0, 30), id = uid(), l = su.pl.map(p => { const w = who(p); return { id: p.id, name: w.name, col: w.col || '' }; });
@@ -753,6 +755,77 @@ async function awake() {
   if (view !== 'game' || document.hidden) return unwake();
   clearTimeout(wlt); wlt = setTimeout(unwake, 6e5); if (wl || wlb || !navigator.wakeLock) return;
   wlb = true; try { const w = await navigator.wakeLock.request('screen'); w.addEventListener('release', () => { if (wl === w) wl = null; }); wl = w; if (view !== 'game') unwake(); } catch {} wlb = false;
+}
+
+/* ================= Level und Abzeichen =================
+   Nichts davon wird gespeichert: Alles wird aus den Spielen berechnet, die zählen (rated). Darum gelten alte Spiele mit,
+   und ein gelöschtes oder abgelehntes Spiel nimmt seine Punkte wieder mit.
+   Punkte: 1 pro Dart (höchstens TAGMAX am Tag), SIEG pro Sieg gegen andere Nutzer, dazu Punkte für jede Abzeichenstufe. */
+const TAGMAX = 300, SIEG = 25, STP = [30, 100, 300], STN = ['Bronze', 'Silber', 'Gold'];
+// [Schlüssel, Name, Stufen, Text für ein Ziel, Zeichnung, kleiner ist besser]
+const BADGES = [
+  ['darts', 'Dauerwerfer', [500, 5000, 25000], n => `${nf(n)} Darts geworfen`, '<path d="M6 18L16 8M14 5l1 4 4 1 2-3-4-1-1-3z"/><path d="M6 18l-2 2"/>'],
+  ['win', 'Siegertyp', [5, 25, 100], n => `${n} Spiele gegen andere gewonnen`, '<path d="M8 4h8v5a4 4 0 0 1-8 0zM8 5H5q0 4 3 4M16 5h3q0 4-3 4M12 13v4M8.500 20h7l-1-3h-5z"/>'],
+  ['max', 'Hundertachtzig', [1, 10, 50], n => `${n}-mal die 180 geworfen`, '<path d="M4 9l2-1v8M10.500 8a2 2 0 1 0 .01 0M10.500 12a2 2 0 1 0 .01 0M17.500 8q-2.500 0-2.500 4t2.500 4 2.500-4-2.500-4z"/>'],
+  ['trip', 'Triple-Jäger', [50, 500, 2500], n => `${nf(n)} Triples getroffen`, '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4.500"/><path d="M12 12l6-6"/>'],
+  ['dbl', 'Doppelkönig', [50, 500, 2500], n => `${nf(n)} Doppel getroffen`, '<path d="M4 17l-1-9 5 4 4-6 4 6 5-4-1 9zM5 20h14"/>'],
+  ['bull', 'Volltreffer', [10, 100, 500], n => `${n}-mal genau ins Bull`, '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2" fill="currentColor"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>'],
+  ['co', 'Hohes Finish', [60, 100, 150], n => `Ein Finish von ${n} oder mehr`, '<path d="M5 21V4M5 5q4-2 7 0t7 0v8q-4 2-7 0t-7 0"/>'],
+  ['avg', 'In Form', [40, 60, 80], n => `Average von ${n} in einem Spiel`, '<path d="M3 18l6-6 4 3 8-9M15 6h6v6"/>'],
+  ['leg', 'Blitzleg', [30, 21, 15], n => `Ein 501-Leg mit höchstens ${n} Darts`, '<path d="M13 2L5 13h6l-1 9 8-12h-6z"/>', 1],
+  ['tag', 'Dranbleiber', [3, 7, 30], n => `${n} Tage hintereinander geworfen`, '<path d="M4 6h16v14H4zM4 10h16M8 3v5M16 3v5M9 15l2 2 4-4"/>'],
+  ['mode', 'Allrounder', [4, 8, 12], n => `${n} verschiedene Spielarten gespielt`, '<path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4z"/><circle cx="16.500" cy="16.500" r="3.500"/>'],
+  ['tour', 'Turniersieger', [1, 3, 10], n => n === 1 ? 'Ein Turnier gewonnen' : `${n} Turniere gewonnen`, '<path d="M4 4v4h5M4 16v4h5M9 6v12M9 12h6M15 9h6v6h-6z"/>'],
+  ['train', 'Trainingsweltmeister', [10, 50, 200], n => `${n} Trainings mit mindestens 9 Darts`, '<path d="M3 10v4M6 7v10M18 7v10M21 10v4M6 12h12"/>'],
+  ['f26', 'Der Klassiker', [1, 10, 50], n => `${n}-mal 20, 5 und 1 geworfen: die berühmte 26`, '<path d="M5 9a3 3 0 1 1 5 2l-5 5h6M19 8q-5 1-5 5.500a2.500 2.500 0 1 0 2.500-2.500q-2 0-2.500 2"/>']
+];
+const nf = n => n.toLocaleString('de-DE'), TITEL = ['Anfänger', 'Kneipenspieler', 'Hobbyspieler', 'Vereinsspieler', 'Ligaspieler', 'Scheibenprofi', 'Titeljäger', 'Meister', 'Legende'];
+const lvAb = l => 50 * l * (l - 1), lvOf = x => Math.floor((1 + Math.sqrt(1 + x / 12.5)) / 2), titel = l => TITEL[Math.min(TITEL.length - 1, Math.floor(l / 5))];
+const pcache = new Map(); // DV zählt hoch, sobald sich Daten ändern
+/* ohne: Spiel, das nicht mitgerechnet wird. So sieht man, was genau dieses Spiel gebracht hat. */
+function progress(pid, ohne = '') {
+  const key = pid + '|' + ohne, old = pcache.get(key); if (old && old.v === DV && old.o === C.old && old.t === day0()) return old.r;
+  const s = { darts: 0, win: 0, max: 0, trip: 0, dbl: 0, bull: 0, co: 0, avg: 0, leg: 0, tag: 0, mode: 0, tour: 0, train: 0, f26: 0 }, days = new Map(), modes = new Set();
+  for (const m of Object.values(DB.matches)) {
+    if (m.id === ohne || !rated(m)) continue; const i = m.pl.findIndex(p => p.id === pid); if (i < 0) continue;
+    const S = stateOf(m.id); let n = 0, pts = 0;
+    for (const d of S.darts) if (d.p === i) { n++; pts += d.pts; if (d.m === 3) s.trip++; else if (d.m === 2) { s.dbl++; if (d.s === 25) s.bull++; } }
+    if (!n) continue; s.darts += n; modes.add(m.mode); const t = new Date(m.t0).setHours(0, 0, 0, 0); days.set(t, (days.get(t) || 0) + n);
+    if (m.done && !M[m.mode].tr && humans(m.pl).length > 1 && m.pl[m.w]?.id === pid) s.win++; if (M[m.mode].tr && n >= 9) s.train++;
+    for (const v of S.visits) if (v.p === i && v.darts.length === 3) { const q = v.darts; if (q.every(d => d.s === 20 && d.m === 3)) s.max++; if (q.every(d => d.m === 1) && q.map(d => d.s).sort((a, b) => a - b).join() === '1,5,20') s.f26++; }
+    if (m.mode === 'x01') {
+      if (m.done && n >= 30) s.avg = Math.max(s.avg, pts / n * 3);
+      for (const v of S.visits) if (v.p === i && v.co) s.co = Math.max(s.co, v.before);
+      if (m.o.start === 501) for (const l of S.legs) if (l.p === i) s.leg = s.leg ? Math.min(s.leg, l.darts[i]) : l.darts[i];
+    }
+  }
+  const dl = [...days.keys()].sort((a, b) => a - b); let run = 0, prev = 0; for (const t of dl) { run = prev && Math.round((t - prev) / 864e5) === 1 ? run + 1 : 1; prev = t; s.tag = Math.max(s.tag, run); }
+  const serie = prev && Math.round((day0() - prev) / 864e5) <= 1 ? run : 0; s.mode = modes.size; s.avg = Math.floor(s.avg * 10) / 10;
+  const tn = ohne && DB.matches[ohne]?.tn?.id; for (const t of Object.values(DB.tours)) if (t.id !== tn && t.pl.some(p => p.id === pid)) { const q = tourState(t); if (q.done && q.champ.includes(pid)) s.tour++; }
+  const b = BADGES.map(([k, , st, , , kl]) => st.filter(x => kl ? s[k] && s[k] <= x : s[k] >= x).length);
+  const xp = [...days.values()].reduce((a, n) => a + Math.min(n, TAGMAX), 0) + s.win * SIEG + b.reduce((a, n) => a + STP.slice(0, n).reduce((x, y) => x + y, 0), 0), lv = lvOf(xp);
+  const r = { s, b, xp, lv, von: lvAb(lv), bis: lvAb(lv + 1), serie, heute: days.get(day0()) || 0 }; if (pcache.size > 60) pcache.clear(); pcache.set(key, { v: DV, o: C.old, t: day0(), r }); return r;
+}
+const medal = (i, st, cls = '') => `<span class="md s${st} ${cls}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${BADGES[i][4]}</svg>${st ? `<i>${'●'.repeat(st)}</i>` : ''}</span>`;
+const lvBar = r => `<div class="lvb" role="img" aria-label="${r.xp - r.von} von ${r.bis - r.von} Punkten bis Level ${r.lv + 1}"><i style="width:${Math.round((r.xp - r.von) / (r.bis - r.von) * 100)}%"></i></div>`;
+function lvHome() {
+  const r = progress(C.pid), g = BADGES.map((b, i) => ({ i, st: r.b[i] })).filter(x => x.st).sort((a, b) => b.st - a.st).slice(0, 5);
+  return `<section><button class="lvh" data-abz="${C.pid}"><span class="lvn n">${r.lv}</span><span class="gr"><span class="row sp"><b>${titel(r.lv)}</b><span class="mut sm">noch ${nf(r.bis - r.xp)} Punkte</span></span>${lvBar(r)}${g.length ? `<span class="row mds">${g.map(x => medal(x.i, x.st)).join('')}</span>` : '<span class="mut sm">Hol dir dein erstes Abzeichen</span>'}</span></button>${r.serie > 1 ? `<p class="mut sm" style="margin-top:8px">${r.heute ? `Du hast ${r.serie} Tage hintereinander geworfen.` : `Wirf heute noch, dann sind es ${r.serie + 1} Tage hintereinander.`}</p>` : ''}</section>`;
+}
+let abzP = '';
+function badges_() {
+  const pid = DB.players[abzP] ? abzP : C.pid, p = who({ id: pid }), r = progress(pid), num = (k, x) => k === 'avg' ? f1(x) : nf(x);
+  const row = ([k, n, st, t, , kl], i) => { const z = r.b[i], nx = st[z], v = r.s[k], part = z > 2 ? 100 : kl ? (v ? Math.min(99, nx / v * 100) : 0) : Math.min(100, v / nx * 100); return `<div class="bd">${medal(i, z)}<div class="gr"><div class="row sp"><b>${n}</b><span class="mut sm">${z ? STN[z - 1] : ''}</span></div><p class="sm">${z > 2 ? t(st[2]) : STN[z] + ': ' + t(nx)}</p>${z > 2 ? '<p class="mut sm">Höchste Stufe erreicht</p>' : `<div class="lvb"><i style="width:${Math.round(part)}%"></i></div><p class="mut sm">${kl ? v ? `Dein bestes: ${v} Darts` : 'Noch kein 501-Leg gewonnen' : `${num(k, v)} von ${num(k, nx)}`}</p>`}</div></div>`; };
+  return `<h1>Level und Abzeichen</h1><div class="chips sc hp" style="margin-top:14px">${pList().map(q => `<button data-abz="${q.id}" class="row" aria-pressed="${q.id === pid}">${av(q)}${esc(q.name)}</button>`).join('')}</div>
+  <section class="lvt"><span style="zoom:1.9">${av(p)}</span><div class="gr"><h2>Level ${r.lv}: ${titel(r.lv)}</h2>${lvBar(r)}<p class="mut sm">${nf(r.xp)} Punkte, noch ${nf(r.bis - r.xp)} bis Level ${r.lv + 1}</p></div></section>
+  <section><h2>Abzeichen: ${r.b.reduce((a, x) => a + x, 0)} von ${BADGES.length * 3} Stufen</h2><div class="bds">${BADGES.map(row).join('')}</div></section>
+  <section><h2>So sammelst du Punkte</h2><p>1 Punkt pro Dart, höchstens ${TAGMAX} am Tag. ${SIEG} Punkte für einen Sieg gegen andere Nutzer. Für Abzeichen gibt es ${STP[0]} (Bronze), ${STP[1]} (Silber) und ${STP[2]} Punkte (Gold).</p><p class="mut" style="margin-top:6px">Spiele gegen andere zählen erst, wenn alle Mitspieler sie bestätigt haben.</p></section>`;
+}
+/* Was hat dieses Spiel gebracht? Steht auf der Ergebnisseite. */
+function gained(c) {
+  if (!c.done) return ''; const l = humans(c.pl).filter(p => DB.players[p.id]); if (!l.length) return '';
+  if (!rated(c)) return vstate(c).s === 'wait' ? '<p class="mut" style="margin-top:14px">Punkte und Abzeichen gibt es, sobald das Spiel bestätigt ist.</p>' : '';
+  return `<section style="margin-top:22px">${l.map(q => { const a = progress(q.id, c.id), b = progress(q.id), neu = b.b.map((z, i) => ({ i, z, n: z > a.b[i] })).filter(x => x.n), up = b.lv > a.lv; return `<button class="gn" data-abz="${q.id}">${av(who(q))}<span class="gr"><span class="row sp"><b>${esc(who(q).name)}</b><b class="pts">+${nf(Math.max(0, b.xp - a.xp))} Punkte</b></span>${up ? `<span class="up">Aufgestiegen auf Level ${b.lv}!</span>` : ''}${lvBar(b)}${neu.map(x => `<span class="row nb">${medal(x.i, x.z, 'pop')}<span><b>Neues Abzeichen: ${BADGES[x.i][1]}</b><span class="mut sm">${STN[x.z - 1]}: ${BADGES[x.i][3](BADGES[x.i][2][x.z - 1])}</span></span></span>`).join('')}</span></button>`; }).join('')}</section>`;
 }
 
 /* Verlauf: Wer hat wann gegen wen gespielt? H.k Spiele oder Training, H.p Spieler, H.q Gegner, H.n Anzahl */
@@ -969,7 +1042,7 @@ function watchOnline() {
 const isOn = p => ON[p.id]?.on === true && Date.now() - ON[p.id].t < 150000;
 const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 2 ? 'gerade eben' : m < 60 ? `vor ${m} Minuten` : m < 1440 && new Date(t).getDate() === new Date().getDate() ? `heute um ${hm(t)}` : `${dt(t)}, ${hm(t)}`; };
 function doing(p) {
-  const o = ON[p.id], T = { home: 'Auf der Startseite', setup: 'Richtet ein Spiel ein', ana: 'Schaut die Analyse an', hist: 'Im Verlauf', res: 'Schaut ein Ergebnis an', pl: 'Bei Spielern und Einstellungen', adm: 'Im Admin-Fenster', tour: 'Schaut ein Turnier an', tours: 'Bei den Turnieren', tnew: 'Plant ein Turnier' };
+  const o = ON[p.id], T = { home: 'Auf der Startseite', setup: 'Richtet ein Spiel ein', ana: 'Schaut die Analyse an', hist: 'Im Verlauf', res: 'Schaut ein Ergebnis an', pl: 'Bei Spielern und Einstellungen', adm: 'Im Admin-Fenster', tour: 'Schaut ein Turnier an', tours: 'Bei den Turnieren', tnew: 'Plant ein Turnier', abz: 'Schaut Abzeichen an' };
   if (o.v !== 'game') return `<span class="mut sm">${Object.hasOwn(T, o.v) ? T[o.v] : 'In der App'}</span>`;
   const m = okId.test(o.m) ? DB.matches[o.m] : null; if (!m) return '<span class="mut sm">Startet gerade ein Spiel</span>';
   const S = stateOf(m.id), st = m.pl.map((q, i) => { const d = S.darts.filter(x => x.p === i), a = d.length ? 'Ø ' + f1(d.reduce((s, x) => s + x.pts, 0) / d.length * 3) : 'noch kein Dart'; return `<span class="row sp sm"><span>${esc(who(q).name)}</span><span>${m.mode === 'x01' ? `Rest <b>${S.P[i].rem}</b> · ${a}` : m.mode === 'free' ? `${d.length} Darts · ${a}` : `${d.length} Darts`}</span></span>`; }).join('');
