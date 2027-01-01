@@ -591,7 +591,8 @@ function result() {
   const c = DB.matches[resId]; if (!c) { view = 'hist'; return hist(); }
   const S = stateOf(resId), fr = c.mode === 'free', w = fr ? who(c.pl[0]) : c.done && S.winner >= 0 ? who(c.pl[S.winner]) : null;
   return `<div class="row"><button class="ghost" data-go="hist" aria-label="Zum Verlauf">‹</button><span class="mut">${esc(mName(c))} · ${dt(c.t0)}, ${hm(c.t0)}</span></div>
-  <div class="row" style="margin:18px 0;gap:16px">${w ? `<div style="zoom:1.9">${av(w)}</div>` : ''}<h1>${fr ? 'Training von ' + esc(w.name) : w ? esc(w.name) + (c.pl.length > 1 ? ' gewinnt' : ' hat es geschafft') : c.done ? 'Unentschieden' : 'Noch nicht fertig'}</h1></div>
+  <div class="row" style="margin:18px 0;gap:16px">${w ? `<div style="zoom:1.9;flex:none">${av(w)}</div>` : ''}<h1>${fr ? 'Training von ' + esc(w.name) : w ? esc(w.name) + (c.pl.length > 1 ? ' gewinnt' : ' hat es geschafft') : c.done ? 'Unentschieden' : 'Noch nicht fertig'}</h1></div>
+  ${standBox(S, c)}
   <div class="row wrap">${c.tn && DB.tours[c.tn.id] ? `<button class="red" data-tid="${c.tn.id}">Zum Turnier</button>` : ''}${c.done && c.tn ? '' : c.done ? `<button class="red" data-again="${c.id}">${fr ? 'Neues Training' : 'Revanche'}</button>${fr && canEdit(c) ? `<button data-resume="${c.id}">Weiter trainieren</button>` : ''}` : canEdit(c) ? `<button class="red" data-resume="${c.id}">Weiterspielen</button>` : ''}${c.pl.some(p => DB.players[p.id]) ? `<button class="crm" data-mana="${c.id}">Genau analysieren</button>` : ''}${c.done && !fr && canEdit(c) && mList()[0]?.id === c.id ? `<button class="ghost" data-undoend="${c.id}">Letzten Dart zurücknehmen</button>` : ''}</div>
   ${gained(c)}${voteInfo(c)}
   <div class="split" style="margin-top:26px"><div><div class="chips" style="margin-bottom:10px">${c.pl.map((p, i) => `<button data-resp="${i}" aria-pressed="${resP === i}">${esc(who(p).name)}</button>`).join('')}</div>${hitView()}</div><div>${cmpTable(S, c)}${S.legs.length > 1 ? `<h3 style="margin:22px 0 8px">Legs</h3>${S.legs.map((l, i) => `<div class="row sp" style="padding:6px 0;border-bottom:1px solid var(--ln)"><span class="mut sm">${S.o.sets > 1 ? 'Satz ' + l.set + ', ' : ''}Leg ${i + 1}</span><span>${esc(who(c.pl[l.p]).name)} mit ${l.darts[l.p]} Darts</span></div>`).join('')}` : ''}</div></div>
@@ -853,6 +854,19 @@ function gameCard(m) {
   }
   const side = i => { const p = who(m.pl[i]); return `<span class="hs ${i === w ? 'won' : ''}">${av(p)}<b>${esc(p.name)}</b><span class="mut sm">${!m.done && m.mode === 'x01' ? `Rest ${S.P[i].rem} · ` : ''}${avgOf(m, S, i)}</span>${i === w ? '<i>Sieger</i>' : ''}</span>`; };
   return `<button class="gc" data-res="${m.id}">${top}<span class="hv">${side(0)}<span class="hx"><span class="n">${points(S, 0)} : ${points(S, 1)}</span><span class="hu">${unit(S)}</span></span>${side(1)}</span></button>`;
+}
+/* Anzeigetafel auf der Spielseite: laufend zählt der Stand im Leg (501: Rest), am Ende das Ergebnis */
+function standBox(S, m) {
+  if (m.mode === 'free') return '';
+  const x = m.mode === 'x01', rest = x || m.mode === 'c121', lg = E.LEGGED[m.mode], live = !m.done && Date.now() - m.t1 < 9e5, many = m.pl.length !== 2;
+  const now = i => rest ? S.P[i].rem : m.mode === 'killer' ? S.P[i].lives : S.P[i].score, val = i => m.done ? points(S, i) : now(i);
+  const u = m.done ? unit(S) : rest ? 'Rest' : UNIT[m.mode] || 'Punkte', legs = i => `${S.o.sets > 1 ? `Sätze ${S.P[i].sets} · ` : ''}Legs ${S.P[i].legs}`;
+  const inf = i => { const v = [...S.visits].reverse().find(q => q.p === i); return [!m.done && lg && S.o.legs * S.o.sets > 1 ? legs(i) : '', m.done && x && m.pl.length > 1 ? 'Rest ' + S.P[i].rem : '', !m.done && x && v ? 'Zuletzt ' + (v.bust ? 'Bust' : v.sum) : '', avgOf(m, S, i)].filter(Boolean).map(t => `<span class="mut sm">${t}</span>`).join(''); };
+  const on = i => !m.done && S.cur === i && m.pl.length > 1, turn = i => on(i) ? '<i>Am Wurf</i>' : '';
+  const head = m.done ? '' : `<span class="hm"><span>${lg && S.o.legs * S.o.sets > 1 ? `${S.o.sets > 1 ? `Satz ${S.set}, ` : ''}Leg ${S.legs.filter(l => l.set === S.set).length + 1}` : 'Spielstand'}</span><b class="${live ? 'live' : ''}">${live ? 'Läuft gerade' : 'Unterbrochen'}</b></span>`;
+  if (many) return `<section class="gc st">${head}${m.pl.map((q, i) => { const p = who(q); return `<div class="hr ${on(i) ? 'won' : ''}">${av(p)}<span class="gr"><b>${esc(p.name)}</b>${turn(i)}<span class="si">${inf(i)}</span></span><span class="n">${val(i)}</span></div>`; }).join('')}<span class="hu">${u}</span></section>`;
+  const side = i => { const p = who(m.pl[i]); return `<span class="hs ${on(i) || (m.done && S.winner === i) ? 'won' : ''}">${av(p)}<b>${esc(p.name)}</b>${inf(i)}${turn(i)}</span>`; };
+  return `<section class="gc st">${head}<div class="hv">${side(0)}<span class="hx"><span class="n" aria-label="${val(0)} zu ${val(1)}">${val(0)} : ${val(1)}</span><span class="hu">${u}</span></span>${side(1)}</div></section>`;
 }
 function trainCard(m) {
   const S = stateOf(m.id), p = who(m.pl[0]), n = S.darts.length, a = avgOf(m, S, 0), v = a || (m.mode === 'c121' ? S.P[0].made : points(S, 0)), u = a ? '' : m.mode === 'c121' ? 'Finishes' : m.mode === 'precision' ? 'Treffer' : unit(S);
